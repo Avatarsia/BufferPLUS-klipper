@@ -15,6 +15,14 @@ from ._buffer_common import (
 from .buffer_types import Hall1Context
 
 
+SENSOR_CONSOLE_LABELS = {
+    'hall_overflow': 'HALL1 (Ueberfuellung)',
+    'hall_full': 'HALL2 (voll)',
+    'hall_empty': 'HALL3 (leer)',
+    'entrance': 'Filamentsensor am Buffer-Eingang',
+}
+
+
 class LoadEndstopMonitor:
     """Track executed nominal distance, excluding queued lookahead moves."""
 
@@ -220,6 +228,11 @@ class HallSensorMonitor:
             if (eventtime - self._pin_change_time[name]) >= threshold:
                 self._pin_stable_state[name] = raw
                 self.on_stable_sensor_change(eventtime, name, raw)
+                label = SENSOR_CONSOLE_LABELS.get(name)
+                if label and self.owner._startup_grace_done:
+                    state = 'ausgeloest' if self.semantic_state(name) else 'freigegeben'
+                    self.owner._respond("Buffer [%s] %s: %s" % (
+                        self.owner.name, label, state))
 
     def semantic_state(self, name):
         raw = self._pin_stable_state[name]

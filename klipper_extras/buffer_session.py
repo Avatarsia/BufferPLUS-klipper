@@ -470,6 +470,8 @@ class PrintSessionCoordinator:
             return
         if owner._park_full_attempted:
             return
+        if owner.auto_refill is not None and owner.auto_refill.owns_motion:
+            return
         if (owner._state not in (STATE_IDLE, STATE_AUTO)
                 or owner._stepper_synced_to is not None
                 or owner._move_in_flight()

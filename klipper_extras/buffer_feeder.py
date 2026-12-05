@@ -47,6 +47,7 @@ from ._buffer_common import (
 # ---------------------------------------------------------------------------
 
 from .buffer_baseline_log import BaselineLogfile
+from .buffer_auto_refill import AutoRefill
 from .buffer_fault import FaultManager
 from .buffer_cleanup import CleanupCoordinator, CleanupPolicy
 from .buffer_config import BufferConfigValues
@@ -78,6 +79,8 @@ DEFAULT_BENCHMARK_MODE_S = 900.0
 
 
 class BufferFeeder:
+    auto_refill = None
+
     # Klipper-facing adapter and owner of live config/runtime attributes.
     # Dedicated helpers initialize those attributes from startup snapshots;
     # subsequent commands and events mutate the feeder, not the snapshots.
@@ -138,6 +141,7 @@ class BufferFeeder:
 
         # ----- Sensors + buttons -----
         self.sensors = HallSensorMonitor(self, config)
+        self.auto_refill = AutoRefill.from_config(self, config)
         self._pin_raw_state = self.sensors._pin_raw_state
         self._pin_change_time = self.sensors._pin_change_time
         self._pin_stable_state = self.sensors._pin_stable_state
@@ -567,6 +571,8 @@ class BufferFeeder:
                                                        self.reactor.NOW)
         self._jam_timer = self.reactor.register_timer(self._jam_tick,
                                                       self.reactor.NOW)
+        if self.auto_refill is not None:
+            self.auto_refill.start_timer()
         # Schedule grace-period completion.
         self.reactor.register_callback(
             self._end_startup_grace,
@@ -625,6 +631,8 @@ class BufferFeeder:
 
     def _handle_shutdown(self):
         # Stop timers and halt motion.
+        if self.auto_refill is not None:
+            self.auto_refill.stop_timer()
         self._set_benchmark_mode(False, reason='shutdown', notify=False)
         if self._main_timer is not None:
             try:
@@ -1384,6 +1392,8 @@ class BufferFeeder:
 
     def _compute_target_feed_speed(self):
         """Adapt current sensors, demand and live tuning to the controller."""
+        if self.auto_refill is not None:
+            return self.auto_refill.target_speed()
         eventtime = self.reactor.monotonic()
         hall_overflow, hall_full = self.hall_overflow, self.hall_full
         # Safety paths must not depend on a working velocity tracker.
@@ -1461,6 +1471,8 @@ class BufferFeeder:
                 min_interval=1.0)
             return
         if self._needs_overflow_prime:
+            if self.auto_refill is not None and self.auto_refill.owns_motion:
+                return
             self._debug_event(
                 'flush_overflow_prime',
                 "prime via flush step_gen=%.3f lead=%.3f",
@@ -1630,6 +1642,10 @@ class BufferFeeder:
                             % (dwell, progress))
             else:
                 self._hall2_start_time = None
+
+            if self.auto_refill is not None:
+                self.auto_refill.check_jam(eventtime)
+                return eventtime + JAM_TICK_INTERVAL
 
             # --- Jam-Typ 2: Supply-Jam (HALL3 stays active while feeder running) ---
             # P7-63 stelle 7: HALL3-Drop-Grace. Without it, brief bouncing
@@ -1949,6 +1965,9 @@ class BufferFeeder:
         armed for a since-finished continuous feed does not later
         trip SAFETY_TIMEOUT on a quiescent feeder.
         """
+        refill = getattr(self, 'auto_refill', None)
+        if refill is not None:
+            refill.request_stop(require_hall3_edge=self._global_disable_in_progress)
         if self._load_endstop_move is not None and not preserve_load:
             self._load_endstop_move.error = 'load endstop move interrupted'
         self._continuous_feed = False
@@ -2633,6 +2652,8 @@ class BufferFeeder:
         return self.sync.anchor_step()
 
     def _sync_to_extruder(self, extruder_name):
+        if self.auto_refill is not None and self.auto_refill.owns_motion:
+            raise self._cmd_error('Buffer AUTO HALL2 guard is still active')
         return self.sync.sync_to_extruder(extruder_name)
 
     cmd_BUFFER_SYNC_TO_EXTRUDER_help = ("Sync buffer-feeder stepper to the named "

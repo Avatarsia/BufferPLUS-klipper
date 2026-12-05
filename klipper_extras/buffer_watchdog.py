@@ -10,6 +10,9 @@ class IdleWatchdogCoordinator:
 
     def _tick_idle_watchdog(self, eventtime):
         owner = self.owner
+        refill = getattr(owner, 'auto_refill', None)
+        if refill is not None and refill.owns_motion:
+            return
         owner._log_idle_watchdog_blockers(eventtime)
         _print_active, _print_state_known, _p778_override = (
             owner._idle_watchdog_print_activity(eventtime))

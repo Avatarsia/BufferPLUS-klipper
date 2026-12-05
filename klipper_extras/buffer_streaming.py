@@ -192,14 +192,18 @@ class StreamingCoordinator:
         current_end = (owner._current_move['end_time']
                        if owner._current_move is not None
                        else owner._last_move_end_time)
+        refill = owner.auto_refill
         move_active = owner._flush_move_in_flight(step_gen_time)
         if move_active:
             remaining = current_end - step_gen_time
-            if remaining > owner.lead_time:
+            # The local HALL2 stop protects a full queued batch. Allow
+            # for Klipper's 250 ms step-generation batching interval.
+            lookahead = owner.lead_time if refill is None else owner.lead_time + 0.25
+            if remaining > lookahead:
                 owner._debug_event(
                     'flush_skip_inflight',
                     "skip in-flight remaining=%.3f lead=%.3f",
-                    remaining, owner.lead_time, min_interval=1.0)
+                    remaining, lookahead, min_interval=1.0)
                 return  # too early, no new chunk yet
         if owner._pending_remaining_mm > 0:
             owner._debug_event(
@@ -209,7 +213,12 @@ class StreamingCoordinator:
             return  # sub-chunk pipeline already running
 
         submit_chunk_mm = owner._effective_interrupt_chunk_mm(eventtime)
-        if move_active and submit_chunk_mm < owner.interrupt_chunk_mm:
+        if refill is not None:
+            segment_mm = min(3., owner.interrupt_chunk_mm)
+            segments = min(6, max(1, int(0.6 * target_speed / segment_mm)))
+            submit_chunk_mm = min(18., owner.max_move_chunk_mm,
+                                  segments * segment_mm)
+        if refill is None and move_active and submit_chunk_mm < owner.interrupt_chunk_mm:
             remaining = current_end - step_gen_time
             if remaining > 0.0:
                 owner._debug_event(
@@ -224,9 +233,11 @@ class StreamingCoordinator:
             anchor = current_end
         else:
             anchor = step_gen_time + owner.lead_time
+        if refill is not None:
+            anchor = max(anchor, refill.armed_at + 0.001)
 
         submit_speed = target_speed
-        if not owner.hall_empty or owner._post_full_bias_clamp:
+        if refill is None and (not owner.hall_empty or owner._post_full_bias_clamp):
             # The neutral zone and the HALL3 dwell track average delivery.
             # For distance d the trapezoid takes d/v + v/a. Use the lower
             # root, or the triangular peak if the average is unreachable.
@@ -263,12 +274,17 @@ class StreamingCoordinator:
         # HALL2 transition can stop the pipeline at the next flush
         # callback instead of letting an already-queued chunk overrun
         # the buffer arm.
-        owner._submit_move(
-            submit_chunk_mm,
-            submit_speed,
-            forced_t0=anchor,
-            streaming=move_active,
-            submit_chunk_cap=submit_chunk_mm)
+        submit_options = dict(forced_t0=anchor, streaming=move_active,
+                              submit_chunk_cap=submit_chunk_mm)
+        if refill is None:
+            owner._submit_move(submit_chunk_mm, submit_speed, **submit_options)
+        else:
+            refill.appending = True
+            try:
+                owner._submit_move(submit_chunk_mm, submit_speed,
+                                   retain_skipped_distance=False, **submit_options)
+            finally:
+                refill.appending = False
 
     def _submit_move(self, signed_distance, speed, forced_t0=None,
                      streaming=False, submit_chunk_cap=None,
@@ -309,6 +325,9 @@ class StreamingCoordinator:
         skipped anchor keeps its existing non-retrying behaviour.
         """
         owner = self.owner
+        refill = getattr(owner, 'auto_refill', None)
+        if refill is not None and refill.owns_motion and not refill.appending:
+            raise owner._cmd_error('Buffer AUTO HALL2 guard is still active')
         if (getattr(owner, '_stepper_disable_in_progress', False)
                 or getattr(owner, '_global_disable_in_progress', False)):
             return
@@ -411,6 +430,10 @@ class StreamingCoordinator:
         Exceptions propagate without reporting queued distance.
         """
         owner = self.owner
+        refill = getattr(owner, 'auto_refill', None)
+        if refill is not None and refill.owns_motion:
+            if not refill.appending or refill.target_speed() <= 0.:
+                return SubmitResult.SKIPPED
         if (getattr(owner, '_stepper_disable_in_progress', False)
                 or getattr(owner, '_global_disable_in_progress', False)):
             return SubmitResult.SKIPPED
@@ -448,6 +471,9 @@ class StreamingCoordinator:
             forced_t0, mcu_now, was_primed, need_reprime, streaming)
         if t0 is None:
             return SubmitResult.SKIPPED  # far-future anchor
+        if refill is not None and refill.appending and (
+                t0 < refill.armed_at + 0.001 or refill.target_speed() <= 0.):
+            return SubmitResult.SKIPPED
 
         if (owner._load_endstop_move is not None
                 and owner._load_endstop_move.poll(owner.reactor.monotonic())):
@@ -478,11 +504,16 @@ class StreamingCoordinator:
             cruise_time = cruise_dist / cruise_v
             decel_time = accel_time
 
-        owner.trapq_append(owner.trapq, t0,
-                          accel_time, cruise_time, decel_time,
-                          owner._commanded_pos, 0., 0.,
-                          direction, 0., 0.,
-                          0., cruise_v, accel)
+        refill = getattr(owner, 'auto_refill', None)
+        if refill is not None and refill.appending:
+            self._append_refill_segments(t0, distance, cruise_v,
+                                         accel_time, cruise_time)
+        else:
+            owner.trapq_append(owner.trapq, t0,
+                              accel_time, cruise_time, decel_time,
+                              owner._commanded_pos, 0., 0.,
+                              direction, 0., 0.,
+                              0., cruise_v, accel)
 
         end_time = t0 + accel_time + cruise_time + decel_time
         if owner._load_endstop_move is not None:
@@ -503,3 +534,35 @@ class StreamingCoordinator:
             owner._measure_load_distance += distance
 
         owner.motion_queuing.note_mcu_movequeue_activity(end_time)
+
+    def _append_refill_segments(self, t0, distance, cruise_v, accel_time,
+                                cruise_time):
+        """Split one continuous trapezoid into at most 3 mm segments."""
+        owner = self.owner
+        segment_mm = min(3., owner.interrupt_chunk_mm)
+        accel = owner.accel
+        accel_distance = 0.5 * accel_time * cruise_v
+        cruise_end = accel_time + cruise_time
+        total_time = cruise_end + accel_time
+        start_time = 0.
+        start_distance = 0.
+        for index in range(1, math.ceil(distance / segment_mm) + 1):
+            end_distance = min(distance, index * segment_mm)
+            if end_distance <= start_distance:
+                break
+            if end_distance < accel_distance:
+                end_time = math.sqrt(2. * end_distance / accel)
+            elif end_distance >= distance - accel_distance:
+                end_time = total_time - math.sqrt(2. * (distance - end_distance) / accel)
+            else:
+                end_time = accel_time + (end_distance - accel_distance) / cruise_v
+            accel_part = max(0., min(end_time, accel_time) - start_time)
+            cruise_part = max(0., min(end_time, cruise_end) - max(start_time, accel_time))
+            decel_part = max(0., end_time - max(start_time, cruise_end))
+            start_v = min(cruise_v, accel * start_time, accel * (total_time - start_time))
+            owner.trapq_append(
+                owner.trapq, t0 + start_time, accel_part, cruise_part, decel_part,
+                owner._commanded_pos + start_distance, 0., 0., 1., 0., 0.,
+                start_v, start_v + accel * accel_part, accel)
+            start_time = end_time
+            start_distance = end_distance

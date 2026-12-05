@@ -9,6 +9,34 @@ def set_sensor_active(feeder, sensor_name, active):
     feeder._pin_stable_state[sensor_name] = (not active) if polarity_flip else active
 
 
+@pytest.mark.parametrize("sensor, label", [
+    ("hall_overflow", "HALL1 (Ueberfuellung)"),
+    ("hall_full", "HALL2 (voll)"),
+    ("hall_empty", "HALL3 (leer)"),
+    ("entrance", "Filamentsensor am Buffer-Eingang"),
+])
+def test_buffer_console_identifies_debounced_sensor_edges(fake_printer, feeder, sensor, label):
+    feeder._startup_grace_done = True
+    feeder._state = buffer_feeder.STATE_AUTO
+    messages = fake_printer.lookup_object("gcode").info_messages
+    active_raw = not feeder._pin_polarity_flip[sensor]
+    feeder._pin_raw_state[sensor] = not active_raw
+    feeder._pin_stable_state[sensor] = not active_raw
+
+    feeder.sensors.on_pin_raw_change(10.0, sensor, active_raw)
+    feeder._check_debounce(10.001)
+    assert not any(label in message for message in messages)
+    feeder._check_debounce(10.1)
+    feeder._check_debounce(10.2)
+    feeder.sensors.on_pin_raw_change(11.0, sensor, not active_raw)
+    feeder._check_debounce(11.1)
+
+    assert [message for message in messages if label in message] == [
+        "BufferFeeder: Buffer [mellow] %s: ausgeloest" % label,
+        "BufferFeeder: Buffer [mellow] %s: freigegeben" % label,
+    ]
+
+
 def test_check_debounce_dispatch_enters_overflow_when_hall1_stabilizes(fake_printer, feeder, monkeypatch):
     # The debounce caller promotes a stable HALL1 edge and dispatches into
     # the sensor_callback overflow path when no bypass applies.
