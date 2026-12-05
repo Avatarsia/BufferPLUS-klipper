@@ -7,6 +7,9 @@ from ._buffer_common import MAX_T0_LOOKAHEAD_S, STATE_AUTO, STATE_IDLE
 class IdleWatchdogCoordinator:
     def __init__(self, owner):
         self.owner = owner
+        self._override_since = None
+        self._override_last_log_time = 0.0
+        self._override_ticks = 0
 
     def _tick_idle_watchdog(self, eventtime):
         owner = self.owner
@@ -16,72 +19,46 @@ class IdleWatchdogCoordinator:
         owner._log_idle_watchdog_blockers(eventtime)
         _print_active, _print_state_known, _p778_override = (
             owner._idle_watchdog_print_activity(eventtime))
-        hall_empty_block = (owner.hall_empty
-                            and not owner.use_flush_callback_bang_bang)
-        # hall_full blockt nur noch Weg-1-Anchors (enabled: ~18mm/h
-        # Drift Richtung HALL1, Codex-Verify) und den P7-78-Print-
-        # Override (submittet ebenfalls enabled). Bei Weg 2
-        # (idle_motor_disable) laeuft der Anchor enable-los — der
-        # Treiber ignoriert die Pulse, kein Drift — und NUR ueber
-        # diesen Anchor erreicht AUTO den Idle-Disable. Vorher
-        # blieb der Stepper nach LOAD (Buffer voll -> hall_full)
-        # dauerhaft bestromt (User-Report 2026-07-13: Motor
-        # kochend heiss im Standby). Der allererste Weg-2-Anchor
-        # kann den noch enabled Motor einmalig 0.05mm bewegen —
-        # danach ist er disabled und alle Folge-Anchors sind
-        # bewegungslos.
-        hall_full_block = (owner.hall_full
-                           and (not owner.idle_motor_disable
-                                or _p778_override))
-        if (owner._state in (STATE_IDLE, STATE_AUTO)
-                and not owner._stepper_synced_to
-                and not owner._pending_disable
-                and not owner._move_in_flight()
-                and owner._pending_remaining_mm == 0.0
-                and not owner._continuous_feed
-                and not hall_empty_block
-                and not hall_full_block
-                and not _print_active):  # P7-77 A + P7-78 Override
-            # _needs_overflow_prime blockt den Watchdog NICHT mehr
-            # (Review 2026-07-09 F3): das Flag leakte in IDLE (kein
-            # Clear-Pfad ausserhalb AUTO) und sperrte den Anchor
-            # dauerhaft aus — Issue-#31-Pathologie. Der Anchor IST
-            # der Cursor-Refresh, den die Prime leisten sollte; er
-            # konsumiert das Flag unten bei erfolgreichem Queue.
-            mcu = owner.stepper.get_mcu()
-            mcu_now = mcu.estimated_print_time(
-                owner.reactor.monotonic())
-            gap_moves = mcu_now - owner._last_move_end_time
-            gap_anchors = mcu_now - owner._last_idle_anchor_time
-            # Silent-Modus (Option 4, Quellcode-Recherche + Codex
-            # 2026-07-14): KEINE Watchdog-Anchor-Moves — auch nicht
-            # der P7-78-Override. Ein idle Stepper mit leerer
-            # stepcompress-Queue kann beim Background-Flush nicht
-            # fehlschlagen, und der erste Step nach beliebig langer
-            # Stille laeuft in Mainline automatisch durch den
-            # Far-Path (queue_append_far, seit 2017). Erhalten
-            # bleibt nur der Idle-Motor-Disable als One-shot
-            # (Latch, re-armed in _enable_stepper — sonst wuerde
-            # jeder Tick _last_enable_schedule_time fortschieben).
-            if (owner.idle_anchor_mode == 'silent'
-                    and gap_moves > owner.idle_anchor_gap
+        if (owner._state not in (STATE_IDLE, STATE_AUTO)
+                or owner._stepper_synced_to
+                or owner._pending_disable
+                or owner._move_in_flight()
+                or owner._pending_remaining_mm != 0.0
+                or owner._continuous_feed):
+            return
+
+        silent = owner.idle_anchor_mode == 'silent'
+        # A full buffer only permits standby anchors with skip_enable.
+        if not silent and (
+                _print_active  # P7-77 A + P7-78 Override
+                or (owner.hall_empty and not owner.use_flush_callback_bang_bang)
+                or (owner.hall_full and (not owner.idle_motor_disable
+                                         or _p778_override))):
+            return
+
+        mcu_now = owner.stepper.get_mcu().estimated_print_time(
+            owner.reactor.monotonic())
+        gap_moves = mcu_now - owner._last_move_end_time
+        if silent:
+            # IDLE must de-energize after UNSYNC even during a print.
+            # AUTO needs known standby, including when P7-78 allows anchors.
+            if (gap_moves > owner.idle_anchor_gap
                     and not owner._silent_idle_disabled
                     and (owner._state == STATE_IDLE
-                         or (owner._state == STATE_AUTO
-                             and not _p778_override
-                             and _print_state_known
-                             and owner.idle_motor_disable))):
+                         or (owner.idle_motor_disable and _print_state_known
+                             and not (_print_active or _p778_override)))):
                 owner._silent_idle_disabled = True
                 owner._schedule_stepper_disable()
                 logging.info(
                     "buffer_feeder: silent idle-disable "
                     "(state=%s gap=%.1fs, no anchor move)",
                     owner._state.lower(), gap_moves)
-            if (owner.idle_anchor_mode != 'silent'
-                    and gap_moves > owner.idle_anchor_gap
-                    and gap_anchors > owner.idle_anchor_gap):
-                owner._submit_idle_watchdog_anchor(
-                    mcu_now, gap_moves, _p778_override, _print_state_known)
+            return
+
+        if (gap_moves > owner.idle_anchor_gap
+                and mcu_now - owner._last_idle_anchor_time > owner.idle_anchor_gap):
+            owner._submit_idle_watchdog_anchor(
+                mcu_now, gap_moves, _p778_override, _print_state_known)
 
     def _log_idle_watchdog_blockers(self, eventtime):
         owner = self.owner
@@ -275,14 +252,32 @@ class IdleWatchdogCoordinator:
             _flush_silence = (
                 _mcu_now_p778 - owner._last_mcu_flush_time)
             if _flush_silence > owner.idle_anchor_gap:
-                logging.info(
-                    "buffer_feeder: print-block stale override "
-                    "(flush silent for %.1fs > %.1fs threshold, "
-                    "P7-78)",
-                    _flush_silence, owner.idle_anchor_gap)
+                self._log_stale_override(eventtime, _flush_silence)
                 _print_active = False
                 _p778_override = True
+        if not _p778_override and self._override_since is not None:
+            logging.info(
+                "buffer_feeder: print-block stale override cleared "
+                "(duration=%.1fs ticks=%d, P7-78)",
+                eventtime - self._override_since, self._override_ticks)
+            self._override_since = None
+            self._override_ticks = 0
         return _print_active, _print_state_known, _p778_override
+
+    def _log_stale_override(self, eventtime, flush_silence):
+        gap = self.owner.idle_anchor_gap
+        if self._override_since is None:
+            self._override_since = self._override_last_log_time = eventtime
+            logging.info(
+                "buffer_feeder: print-block stale override armed "
+                "(flush silent for %.1fs > %.1fs threshold, P7-78)",
+                flush_silence, gap)
+        elif eventtime - self._override_last_log_time >= gap:
+            self._override_last_log_time = eventtime
+            logging.info(
+                "buffer_feeder: print-block stale override still active "
+                "(flush silent for %.1fs, P7-78)", flush_silence)
+        self._override_ticks += 1
 
     def _submit_idle_watchdog_anchor(
             self, mcu_now, gap_moves, _p778_override, _print_state_known):
