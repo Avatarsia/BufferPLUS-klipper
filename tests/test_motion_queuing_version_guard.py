@@ -1,3 +1,5 @@
+import configparser
+
 import pytest
 
 from fakes_klipper import FakeConfig, FakeMotionQueuing, FakePrinter
@@ -57,6 +59,36 @@ class BrokenMotionQueuingLoadPrinter(FakePrinter):
         del config
         if name == "motion_queuing":
             raise RuntimeError("motion_queuing init exploded")
+        return super().load_object(None, name)
+
+
+class KlipperV012MissingMotionQueuingPrinter(FakePrinter):
+    config_error = configparser.Error
+
+    def load_object(self, config, name):
+        del config
+        if name == "motion_queuing":
+            raise self.config_error("Unable to load module '%s'" % (name,))
+        return super().load_object(None, name)
+
+
+class KalicoMissingMotionQueuingPrinter(FakePrinter):
+    config_error = configparser.Error
+
+    def load_object(self, config, name):
+        del config
+        if name == "motion_queuing":
+            raise self.config_error("Module '%s' not found" % (name,))
+        return super().load_object(None, name)
+
+
+class MotionQueuingConfigErrorPrinter(FakePrinter):
+    config_error = configparser.Error
+
+    def load_object(self, config, name):
+        del config
+        if name == "motion_queuing":
+            raise self.config_error("Invalid option in [motion_queuing]")
         return super().load_object(None, name)
 
 
@@ -126,4 +158,28 @@ def test_non_missing_motion_queuing_load_error_bubbles():
     config = FakeConfig(printer=printer)
 
     with pytest.raises(RuntimeError, match="motion_queuing init exploded"):
+        buffer_feeder.BufferFeeder(config)
+
+
+def test_klipper_config_error_missing_motion_queuing_raises_clear_error():
+    printer = KlipperV012MissingMotionQueuingPrinter()
+    config = FakeConfig(printer=printer)
+
+    with pytest.raises(RuntimeError, match="requires Klipper's motion_queuing module"):
+        buffer_feeder.BufferFeeder(config)
+
+
+def test_kalico_config_error_missing_motion_queuing_raises_clear_error():
+    printer = KalicoMissingMotionQueuingPrinter()
+    config = FakeConfig(printer=printer)
+
+    with pytest.raises(RuntimeError, match="requires Klipper's motion_queuing module"):
+        buffer_feeder.BufferFeeder(config)
+
+
+def test_unrelated_motion_queuing_config_error_bubbles():
+    printer = MotionQueuingConfigErrorPrinter()
+    config = FakeConfig(printer=printer)
+
+    with pytest.raises(configparser.Error, match="Invalid option in \\[motion_queuing\\]"):
         buffer_feeder.BufferFeeder(config)

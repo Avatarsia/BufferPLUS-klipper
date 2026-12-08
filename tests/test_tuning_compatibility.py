@@ -8,7 +8,7 @@ import pytest
 
 from fakes_klipper import FakeConfig
 from helpers import FakeGCmd, build_feeder
-from klipper_extras.buffer_config import BufferConfigValues
+from klipper_extras._buffer_config import BufferConfigValues
 
 
 RUNTIME_VALUES = {

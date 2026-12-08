@@ -148,6 +148,17 @@ for sub in "${EXT_SUB_MODULES[@]}"; do
         echo "[update] Sub-Modul-Symlink: ${sub_dst} -> ${sub_src}"
     fi
 done
+# Verwaiste Symlinks auf im Repo geloeschte Module entfernen.
+for old_link in "${EXT_TARGET_DIR}"/*; do
+    if [ -L "${old_link}" ] && [ ! -e "${old_link}" ]; then
+        case "$(readlink "${old_link}")" in
+            "${EXT_DIR}/"*)
+                rm -f "${old_link}"
+                echo "[update] Verwaisten Symlink entfernt: ${old_link}"
+                ;;
+        esac
+    fi
+done
 
 # ---------- 3) lll.cfg kopieren (mit Rolling-Backup) ----------
 mkdir -p "${PRINTER_CFG_DIR}"

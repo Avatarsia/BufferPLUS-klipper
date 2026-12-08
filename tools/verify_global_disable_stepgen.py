@@ -119,12 +119,6 @@ def run_case(klipper_path, feeder_module, case, unguarded=False):
         feeder.feed_controller = feeder_module.FeedSpeedController(
             lambda *args, **kwargs: feeder._debug_event(*args, **kwargs))
         feeder.pending_stream = feeder_module.PendingStreamLifecycle(feeder)
-        feeder.motor = feeder_module.MotorLifecycle(feeder)
-        feeder.diagnostics = feeder_module.BufferDiagnostics(feeder)
-        feeder.print_session = feeder_module.PrintSessionCoordinator(feeder)
-        feeder.legacy_workflow = feeder_module.LegacyFilamentWorkflow(feeder)
-        feeder.idle_watchdog = feeder_module.IdleWatchdogCoordinator(feeder)
-        feeder.streaming = feeder_module.StreamingCoordinator(feeder)
         feeder.printer, feeder.reactor = printer, reactor
         feeder.stepper, feeder.motion_queuing = stepper, mq
         feeder.trapq, feeder.trapq_append = tq, lib.trapq_append
@@ -208,12 +202,6 @@ def run_case(klipper_path, feeder_module, case, unguarded=False):
             other.feed_controller = feeder_module.FeedSpeedController(
                 lambda *args, **kwargs: other._debug_event(*args, **kwargs))
             other.pending_stream = feeder_module.PendingStreamLifecycle(other)
-            other.motor = feeder_module.MotorLifecycle(other)
-            other.diagnostics = feeder_module.BufferDiagnostics(other)
-            other.print_session = feeder_module.PrintSessionCoordinator(other)
-            other.legacy_workflow = feeder_module.LegacyFilamentWorkflow(other)
-            other.idle_watchdog = feeder_module.IdleWatchdogCoordinator(other)
-            other.streaming = feeder_module.StreamingCoordinator(other)
             other.stepper, other.trapq = other_stepper, other_tq
             other._stepper_enable = other_enable
             feeders.append(other)

@@ -8,7 +8,7 @@ resulting file stays small and parseable by tools/buffer_baseline_suite.
 import logging
 import os
 
-from klipper_extras.buffer_baseline_log import (
+from klipper_extras._buffer_workflows import (
     BaselineLogfile,
     PREFIX_FILTERS,
     _PrefixFilter,

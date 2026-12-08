@@ -85,7 +85,7 @@ def test_sensor_trigger_during_pause_does_not_restart_fast_load(monkeypatch):
 
 @pytest.mark.parametrize('duration, fails', [(30., False), (30.001, True)])
 def test_hall1_timeout_boundary_also_checked_on_clear(monkeypatch, duration, fails):
-    from klipper_extras.buffer_sensors import LoadEndstopMonitor
+    from klipper_extras._buffer_sensors import LoadEndstopMonitor
     feeder, sensor, _, _ = setup_load(monkeypatch)
     monitor = LoadEndstopMonitor(feeder, sensor, 100., overflow_timeout=30.)
     monitor.pause_overflow(0.)
@@ -318,11 +318,21 @@ def test_load_macro_uses_sensor_even_when_buffer_full(
         'load_endstop_sensor': SENSOR if sensor_enabled else ''})
     set_sensor_active(feeder, 'hall_full', full)
     commands = load_macro_commands(feeder)
+    assert len(commands) == 1
+    assert commands[0].startswith('BUFFER_LOAD_FILAMENT BUFFER=mellow ')
     if sensor_enabled:
-        assert len(commands) == 1
-        assert commands[0].startswith('BUFFER_LOAD_FILAMENT BUFFER=mellow ')
+        sensor_calls = []
+        monkeypatch.setattr(feeder.toolhead_sensor, 'load', sensor_calls.append)
+        feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd())
+        assert len(sensor_calls) == 1
     else:
-        assert ('BUFFER_LOAD_PHASE1 BUFFER=mellow' in commands) is expect_phase1
+        feeder.printer.lookup_object('extruder').heater.temperature = 250.
+        feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd())
+        scripts = [script for _, script in feeder.printer.lookup_object('gcode').scripts]
+        assert ('BUFFER_LOAD_PHASE1 BUFFER=mellow' in scripts) is expect_phase1
+        assert any(s.startswith('BUFFER_LOAD_PHASE3 BUFFER=mellow ') for s in scripts)
+        assert any(s.startswith('BUFFER_LOAD_SYNCED BUFFER=mellow EXTRUDER=extruder ') for s in scripts)
+        assert 'BUFFER_AUTO_ON_IF_READY BUFFER=mellow' in scripts
 
 
 @pytest.mark.parametrize('trigger', [50., None])

@@ -6,8 +6,8 @@ import pytest
 
 from helpers import FakeGCmd, build_feeder, set_sensor_active
 from klipper_extras import buffer_feeder
-from klipper_extras.buffer_pending import SubmitResult
-from klipper_extras.buffer_modulator import (
+from klipper_extras._buffer_config import SubmitResult
+from klipper_extras._buffer_motion import (
     FeedDemandSnapshot, FeedSpeedController, FeedSpeedSettings,
 )
 

@@ -40,7 +40,7 @@ from fakes_klipper import (
     FakePrinter,
     FakePrintStats,
 )
-from klipper_extras import buffer_feeder, buffer_watchdog
+from klipper_extras import buffer_feeder, _buffer_sensors
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +229,7 @@ def test_p778_boundary_strict_greater_unit(monkeypatch):
     der ebenfalls strict `>` benutzt (siehe Z.2038-2039:
     `gap_moves > self.idle_anchor_gap`).
     """
-    src = open(buffer_watchdog.__file__, encoding='utf-8').read()
+    src = open(_buffer_sensors.__file__, encoding='utf-8').read()
     # Keep the existing source assertions in their original owner spelling.
     src = src.replace('owner.', 'self.')
     # Override-Marker muss in Source sein.

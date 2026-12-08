@@ -62,12 +62,12 @@ def verify(ffi, lib, serialqueue, manager, trapq):
         print(f'PASS host reanchor {cycle + 1}: halt={halted}, exactly 1500 new steps')
         rebase_trapq(start + 0.9)
 
-    from klipper_extras.buffer_streaming import StreamingCoordinator
+    from klipper_extras._buffer_motion import MotionMixin
 
-    streaming = StreamingCoordinator(SimpleNamespace(
+    feeder = SimpleNamespace(
         accel=1000., interrupt_chunk_mm=3., _commanded_pos=0.,
-        trapq=trapq, trapq_append=lib.trapq_append))
-    streaming._append_refill_segments(20., 18., 32., 0.032, 0.5305)
+        trapq=trapq, trapq_append=lib.trapq_append)
+    MotionMixin._append_refill_segments(feeder, 20., 18., 32., 0.032, 0.5305)
     generate(20.7)
     for segment in range(1, 6):
         boundary = 20. + (3. * segment / 32.) + 0.016

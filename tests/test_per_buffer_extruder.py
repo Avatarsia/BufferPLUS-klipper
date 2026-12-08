@@ -166,10 +166,13 @@ def render_macro(name, printer, params=None):
 
 @pytest.mark.parametrize('sensor', ['', 'filament_switch_sensor toolhead1'])
 @pytest.mark.parametrize('override', [False, True])
-def test_load_macro_routes_selected_buffer_and_heater(sensor, override):
-    printer, _, second, _, _ = make_pair()
+def test_load_macro_routes_selected_buffer_and_heater(monkeypatch, sensor, override):
+    printer, _, second, first_ext, second_ext = make_pair()
     second.load_endstop_sensor = sensor
     target = 'extruder' if override else 'extruder1'
+    target_ext = first_ext if override else second_ext
+    target_ext.heater.temperature = 20.
+    printer.lookup_object('toolhead').get_extruder = lambda: target_ext
     context = {
         'buffer_feeder second': second.get_status(0.),
         target: {'temperature': 20.},
@@ -183,19 +186,30 @@ def test_load_macro_routes_selected_buffer_and_heater(sensor, override):
     rendered = render_macro('LOAD_FILAMENT', context, params)
     commands = [line.strip() for line in rendered.splitlines()
                 if line.strip() and not line.strip().startswith('#')]
-    assert any('BUFFER=second' in c for c in commands)
-    assert not any('BUFFER=mellow' in c for c in commands)
+    assert len(commands) == 1
+    assert commands[0].startswith('BUFFER_LOAD_FILAMENT BUFFER=second ')
+    assert 'BUFFER=mellow' not in commands[0]
+    if override:
+        assert 'EXTRUDER=extruder' in commands[0]
+    gcmd_params = {'AUTO_HEAT_TARGET': 250., 'TEMP_WINDOW': 5.}
+    if override:
+        gcmd_params['EXTRUDER'] = target
     if sensor:
-        assert commands[0].startswith('BUFFER_LOAD_FILAMENT BUFFER=second ')
-        if override:
-            assert 'EXTRUDER=extruder' in commands[0]
+        seen = []
+        second._load_endstop_sensor = object()
+        monkeypatch.setattr(second.toolhead_sensor, 'load', seen.append)
+        second.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd(gcmd_params))
+        assert len(seen) == 1
+        assert seen[0].get('EXTRUDER', second.extruder_name) == target
     else:
-        assert 'SET_HEATER_TEMPERATURE HEATER=%s TARGET=250.0' % target in commands
-        assert 'TEMPERATURE_WAIT SENSOR=%s MINIMUM=245.0' % target in commands
-        assert any(c.startswith('BUFFER_LOAD_SYNCED BUFFER=second EXTRUDER=%s ' % target)
-                   for c in commands)
-        assert '_SAVE_E_MODE BUFFER=second' in commands
-        assert '_RESTORE_E_MODE BUFFER=second' in commands
+        second.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd(gcmd_params))
+        scripts = [script for _, script in printer.lookup_object('gcode').scripts]
+        assert any('SET_HEATER_TEMPERATURE HEATER=%s TARGET=250' % target in s for s in scripts)
+        assert any('TEMPERATURE_WAIT SENSOR=%s MINIMUM=245' % target in s for s in scripts)
+        assert any(s.startswith('BUFFER_LOAD_SYNCED BUFFER=second EXTRUDER=%s ' % target) for s in scripts)
+        assert 'SAVE_GCODE_STATE NAME=buffer_feeder_op_second' in scripts
+        assert 'RESTORE_GCODE_STATE NAME=buffer_feeder_op_second MOVE=0' in scripts
+        assert not any('BUFFER=mellow' in s for s in scripts)
     assert second.get_status(0.)['extruder'] == 'extruder1'
     assert second.velocity_tracker.extruder_name == 'extruder1'
 
@@ -249,8 +263,15 @@ def test_wrapper_macros_select_second_buffer(name):
 
 
 def test_load_macro_rejects_inactive_extruder_before_commands():
-    _, _, second, _, _ = make_pair()
-    context = {'buffer_feeder second': second.get_status(0.),
-               'toolhead': {'extruder': 'extruder'}}
+    printer, _, second, first_ext, _ = make_pair()
+    printer.lookup_object('toolhead').get_extruder = lambda: first_ext
+    context = {
+        'buffer_feeder second': second.get_status(0.),
+        'toolhead': {'extruder': 'extruder'},
+        'gcode_macro LOAD_FILAMENT': {'auto_heat_target': 250., 'temp_window': 5.},
+    }
+    rendered = render_macro('LOAD_FILAMENT', context, {'BUFFER': 'second'}).strip()
+    assert rendered.startswith('BUFFER_LOAD_FILAMENT BUFFER=second ')
     with pytest.raises(RuntimeError, match='zuerst aktivieren'):
-        render_macro('LOAD_FILAMENT', context, {'BUFFER': 'second'})
+        second.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd())
+    assert not printer.lookup_object('gcode').scripts

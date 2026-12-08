@@ -3,7 +3,7 @@ import pytest
 
 from helpers import build_feeder, set_sensor_active
 from klipper_extras import buffer_feeder
-from klipper_extras.buffer_pending import SubmitResult
+from klipper_extras._buffer_config import SubmitResult
 
 
 def make_feeder():

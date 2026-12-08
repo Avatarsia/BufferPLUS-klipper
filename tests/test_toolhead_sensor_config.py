@@ -1,7 +1,7 @@
 import pytest
 
 from fakes_klipper import FakeConfig, FakePrinter
-from klipper_extras.buffer_config import BufferConfigValues
+from klipper_extras._buffer_config import BufferConfigValues
 from klipper_extras import buffer_feeder
 
 

@@ -67,12 +67,6 @@ def run_case(feeder_module, delayed):
         pin = SimpleNamespace(set_digital=lambda t, value: toggles.append((t, value)))
         enable = EnableTracking(stepper, StepperEnablePin(pin, 0))
         feeder = feeder_module.BufferFeeder.__new__(feeder_module.BufferFeeder)
-        feeder.motor = feeder_module.MotorLifecycle(feeder)
-        feeder.diagnostics = feeder_module.BufferDiagnostics(feeder)
-        feeder.print_session = feeder_module.PrintSessionCoordinator(feeder)
-        feeder.legacy_workflow = feeder_module.LegacyFilamentWorkflow(feeder)
-        feeder.idle_watchdog = feeder_module.IdleWatchdogCoordinator(feeder)
-        feeder.streaming = feeder_module.StreamingCoordinator(feeder)
         feeder.stepper = stepper
         feeder.printer = printer
         clock = SimpleNamespace(now=10.1)

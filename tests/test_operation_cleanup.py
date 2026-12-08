@@ -109,6 +109,7 @@ def legacy_load_setup(monkeypatch):
     printer, feeder = build_feeder(state='IDLE', fire_connect=True)
     extruder = printer.lookup_object('extruder')
     extruder.get_name = lambda: 'extruder'
+    extruder.heater.temperature = 250.
     printer.lookup_object('toolhead').get_extruder = lambda: extruder
     set_sensor_active(feeder, 'hall_full', True)
     # Staging is already complete; this regression exercises the final push.

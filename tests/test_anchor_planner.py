@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from klipper_extras.buffer_timing import (
+from klipper_extras._buffer_motion import (
     AnchorSnapshot, ToolheadAnchorRequest, ToolheadAnchorSnapshot,
     finish_toolhead_anchor, prepare_anchor,
 )

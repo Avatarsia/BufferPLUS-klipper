@@ -3,9 +3,8 @@ from types import SimpleNamespace
 import pytest
 
 from helpers import FakeGCmd
-from klipper_extras.buffer_toolhead import ToolheadSensorWorkflow
-from klipper_extras.buffer_cleanup import CleanupCoordinator
-from klipper_extras.buffer_pending import PendingStreamLifecycle
+from klipper_extras._buffer_workflows import CleanupCoordinator, ToolheadSensorWorkflow
+from klipper_extras._buffer_motion import PendingStreamLifecycle
 
 
 def setup_workflow(present=False, clear_after=2):

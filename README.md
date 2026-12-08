@@ -1,15 +1,19 @@
 # Mellow LLL Plus Filament Buffer for Klipper
 
-Diese Erweiterung bindet den Mellow LLL Plus Buffer als eigene
-Klipper-Python-Extension ein. Der Buffer-Feeder laeuft auf einer eigenen
-Move-Queue und kann waehrend des Drucks parallel zum normalen Druckkopf
-arbeiten.
+> **Sprache / Language:** Deutsch | [English (README.en.md)](README.en.md)
+
+Diese Erweiterung bindet den Mellow LLL Plus Buffer als Klipper-Plugin ein.
+
+**Kurz fuer Einsteiger -- was ist das, und was ist es NICHT?**
+
+- **Was das Plugin ist:** Ein **aktiver Filament-Nachfoerderer** (Buffer-Feeder). Er erkennt beim Drucken, wie viel Filament der Druckkopf verbraucht, und schiebt es motorisiert aus dem Buffer nach -- damit der Extruder nicht schwer an der Rolle oder durch lange Bowden-Schlaeuche ziehen muss. Weil der Buffer auf einer eigenen Bewegungsspur (eigene Queue / Trapq) laeuft, muss der Druckkopf dafuer **nicht** kurz anhalten.
+- **Was das Plugin NICHT ist:** Es ist **kein automatischer Farbwechsler / MMU-System** wie **Happy Hare** oder **BoxTurtle (AFC)**.
 
 Wichtig in einem Satz:
 
 - Im normalen Druckbetrieb fuettert der Buffer selbststaendig nach,
   ohne dass der Druckkopf dafuer angehalten werden soll.
-- Beim expliziten Laden und Entladen wird der Buffer bewusst an den
+- Beim expliziten Laden und Entladen (`LOAD_FILAMENT` / `UNLOAD_FILAMENT`) wird der Buffer bewusst an den
   Extruder gekoppelt. In diesen Sonderfaellen kann der Druckkopf
   sichtbar warten. Das ist Absicht und kein Fehler.
 
@@ -25,11 +29,13 @@ Alltag ist `lll.cfg` die relevante Benutzerkonfiguration.
 - [Was sich gegenueber frueher geaendert hat](#was-sich-gegenueber-frueher-geaendert-hat)
 - [Voraussetzungen](#voraussetzungen)
 - [Installation](#installation)
+  - [Mehrere Buffer (Multi-Buffer): Welches Setup geht wie?](#mehrere-buffer-multi-buffer-welches-setup-geht-wie)
 - [Wichtige Konfiguration](#wichtige-konfiguration)
 - [Normale Bedienung](#normale-bedienung)
 - [Wichtige GCode-Commands](#wichtige-gcode-commands)
 - [Status und Logs](#status-und-logs)
 - [Typische Probleme](#typische-probleme)
+  - [Plugin startet nicht wegen `motion_queuing`](#plugin-startet-nicht-wegen-motion_queuing)
 - [Technischer Anhang](#technischer-anhang)
 - [Firmware flashen](#firmware-flashen)
 - [Danksagungen](#danksagungen)
@@ -95,11 +101,19 @@ wichtig:
 
 Du brauchst:
 
-- aktuelles Mainline-Klipper
-- einen funktionierenden `LLL_PLUS`-MCU-Eintrag
+- **aktuelles offizielles Mainline-Klipper** (`Klipper3d/klipper`) mit dem internen Modul `motion_queuing` (`klippy/extras/motion_queuing.py` inkl. `register_flush_callback(..., can_add_trapq=True)`)
+  - **Wichtig:** Offiziell unterstuetzt und getestet ist ausschliesslich **Mainline-Klipper**. Aeltere Klipper-Versionen (z. B. v0.12), **Hersteller-Forks** (z. B. vorinstalliertes Klipper auf Creality, Qidi, Sovol, Elegoo oder aeltere BTT-/Fly-Images) und **RatOS v2.1.x** (gepinntes Klipper `v0.12.0` ohne `motion_queuing`) brechen beim Klipper-Start ab. **Kalico** ist aktuell nicht offiziell unterstuetzt/getestet (Staende bis `v2026.09.00` haben kein `motion_queuing`; neuere Staende ab `v2026.10.00` weichen u. a. bei Modul-/Import-Interna ab — siehe [Plugin startet nicht wegen `motion_queuing`](#plugin-startet-nicht-wegen-motion_queuing)).
+  - `./install.sh` prueft `motion_queuing.py` automatisch vor der Installation und warnt bei inkompatiblen Klipper-Staenden.
+  - Schneller Check per SSH auf dem Drucker-Host:
+    ```bash
+    ls ~/klipper/klippy/extras/motion_queuing.py
+    grep -n "can_add_trapq" ~/klipper/klippy/extras/motion_queuing.py
+    git -C ~/klipper log -1 --oneline
+    ```
+- einen funktionierenden `LLL_PLUS`-MCU-Eintrag (Board-Verbindung in Klipper)
 - den Mellow LLL Plus Buffer mit angeschlossenem Stepper und Sensoren
 - in `printer.cfg` mindestens:
-  - `[pause_resume]`
+  - `[pause_resume]` (damit Klipper bei Fehlern/Runout pausieren kann)
   - `[extruder]`
   - `max_extrude_only_distance` gross genug fuer deine Buffer-Makros
 
@@ -116,8 +130,11 @@ Warum 400?
 - `load_slow_distance` in der mitgelieferten Config ist 100 mm
 - `unload_sync_distance` in der mitgelieferten Config ist 400 mm
 
-Der Extruder muss also mindestens den groessten dieser rein
-extrudergetriebenen Wege erlauben.
+Klipper erlaubt aus Sicherheitsgruenden standardmaessig nur kurze
+Einzelbewegungen nur mit dem Extruder (ohne X/Y-Bewegung). Beim Entladen
+zieht der Extruder das Filament aber am Stueck um `unload_sync_distance`
+zurueck -- der Wert muss daher mindestens so gross sein wie der laengste
+dieser Wege.
 
 ---
 
@@ -165,7 +182,34 @@ Wenn du nur eine einzige Buffer-Instanz hast, funktionieren viele
 Commands oft auch ohne `BUFFER=mellow`. In dieser README nutze ich den
 Parameter trotzdem immer explizit, damit die Beispiele eindeutig bleiben.
 
-### Mehrere Buffer: je ein Buffer pro Extruder
+### Mehrere Buffer (Multi-Buffer): Welches Setup geht wie?
+
+Kurzuebersicht fuer verschiedene Drucker-Setups:
+
+| Dein Setup | Funktioniert das? | Wie? |
+|---|---|---|
+| **1 Druckkopf + 1 Buffer** | **Ja (Standard)** | Einfach `lll.cfg` nutzen. |
+| **Mehrere Druckkoepfe / Extruder + je 1 Buffer** (z. B. IDEX oder Toolchanger mit `extruder` und `extruder1`) | **Ja, direkt eingebaut** | Jeder `[buffer_feeder NAME]` bekommt sein eigenes `extruder:`. **Kein Happy Hare noetig.** |
+| **1 Druckkopf (1 Extruder) + mehrere Buffer** (z. B. ueber Y-Splitter / 4-in-1-Hub in *einen* Druckkopf) | **Kein automatischer Farbwechsel** | Das Plugin ist kein MMU-Controller wie Happy Hare und **nicht** passiv. Siehe naechsten Abschnitt. |
+
+#### Haeufige Frage: 1 Druckkopf mit mehreren Buffern (Happy Hare oder passiv?)
+
+Viele vermuten, dass ein Buffer im Hintergrund "einfach passiv" nur dann schiebt, wenn an ihm gezogen wird. **Mit diesem Klipper-Plugin ist das NICHT so:**
+
+- Jeder konfigurierte `[buffer_feeder]` ueberwacht aktiv seinen zugewiesenen Extruder.
+- Standardmaessig geht jeder Buffer beim Klipper-Start (`auto_engage_on_boot: True`) und bei Druckstart (`auto_engage_on_print_start: True`) automatisch in den `AUTO`-Modus und prueft auf Verstopfung (`CLOG`/`JAM`).
+- Haengen **mehrere Buffer gleichzeitig im `AUTO`-Modus an demselben `extruder`**, sieht auch ein unbenutzter, geparkter Buffer jede Extrusion mit. Er wuerde entweder unnoetig foerdern oder -- wenn er voll auf `HALL2` steht -- nach 60 s und 30 mm Extrusion faelschlich einen **CLOG/JAM** melden und den Druck pausieren.
+
+Je nachdem, was du mit "1 Druckkopf + mehrere Buffer" erreichen willst, hast du drei saubere Wege:
+
+1. **Automatische Farb-/Materialwechsel im Druck (`T0`, `T1`, ...):**
+   Dafuer brauchst du ein MMU-System wie **Happy Hare** (oder AFC / eigene Toolchange-Makros). *Wichtig:* Happy Hare und `[buffer_feeder]` duerfen nicht gleichzeitig dieselben Buffer-Stepper-Pins steuern.
+2. **Manueller Spulenwechsel zwischen Drucken mit diesem Plugin (z. B. ueber einen Splitter):**
+   Das geht mit mehreren `[buffer_feeder]`-Sections auf demselben `extruder`, wenn du in `lll.cfg` fuer diese Buffer `auto_engage_on_boot: False` und `auto_engage_on_print_start: False` setzt. Vor dem Druck schaltest du immer **nur den geladenen Buffer** ein (`BUFFER_AUTO_ON BUFFER=<aktiv>`) und alle unbenutzten aus (`BUFFER_AUTO_OFF BUFFER=<inaktiv>`).
+3. **Rein passive / autonome Spulen-Buffer** (z. B. mehrere lokale Buffer vor einer MMU, bei denen jeder Buffer nur auf seinen eigenen Sensorhebel reagiert, ohne dass Klipper ihn steuert):
+   Dafuer ist die **originale Mellow-Stock-Firmware** auf dem Buffer-Board gedacht, nicht diese Klipper-Extension.
+
+#### Konfiguration fuer mehrere Extruder (1 Buffer pro Extruder)
 
 Jede `[buffer_feeder NAME]`-Instanz kann mit `extruder:` einem eigenen
 Klipper-Extruder zugeordnet werden. Ohne diese Option bleibt der Default
@@ -185,7 +229,7 @@ extruder: extruder1
 - Beide Extruder muessen in Klipper konfiguriert sein. Unbekannte oder
   ungeeignete Extruder-Objekte werden beim Connect abgelehnt.
 - Jeder Buffer braucht eigene Pins und eine passende Treiber-Section,
-  z.B. `[tmc2208 buffer_feeder mellow2]`. Separate Boards erhalten eigene
+  z. B. `[tmc2208 buffer_feeder mellow2]`. Separate Boards erhalten eigene
   MCU-Namen und Serial-Adressen; die Pin-Praefixe entsprechend anpassen.
 - Nur die Hardware-Sections vervielfachen, nicht die komplette `lll.cfg`:
   die gemeinsamen Macros werden einmal definiert.
@@ -217,7 +261,7 @@ Die Diagnose-Macros `BUFFER_BASELINE_RUN` und die Boot-Statusmeldung in
 der Beispielconfig beziehen sich weiterhin auf `mellow`.
 
 Migrationshinweis fuer eigene Macros: Der interne GCode-State-Slot heisst
-jetzt `buffer_feeder_op_<Buffername>` statt `buffer_feeder_op`, z.B.
+jetzt `buffer_feeder_op_<Buffername>` statt `buffer_feeder_op`, z. B.
 `buffer_feeder_op_mellow2`. Eigene direkte `SAVE_GCODE_STATE`-/
 `RESTORE_GCODE_STATE`-Aufrufe entsprechend anpassen. Bevorzugt die
 Plugin-Commands `BUFFER_SAVE_MACRO_STATE`, `BUFFER_RESTORE_MACRO_STATE`
@@ -359,15 +403,15 @@ getunter Arbeitsstand. Wichtige Beispiele:
 
 | Parameter | Wert in `lll.cfg` | Bedeutung |
 |---|---:|---|
-| `feed_speed` | `70` | obere Nachfoerdergeschwindigkeit im AUTO-Betrieb |
+| `feed_speed` | `32` | obere Nachfoerdergeschwindigkeit im AUTO-Betrieb (mm/s; begrenzt Druckspitzen zum Toolhead) |
 | `min_feed_floor` | `10.0` | niedriger H3-Mindestwert, damit mittlere bis hohe Flows frueher in die dynamische Regelung kommen |
-| `lead_time` | `0.12` | zeitlicher Vorlauf fuer geplante Moves |
-| `use_flush_callback_bang_bang` | `True` | moderner Druckpfad ueber `motion_queuing` |
-| `flush_callback_chunk_mm` | `45` | groessere Chunks fuer besseren Durchsatz |
-| `interrupt_chunk_mm` | `9` | kleine Sicherheits-Sub-Chunks fuer schnelle Abbrueche |
+| `lead_time` | `0.12` | zeitlicher Vorlauf fuer geplante Buffer-Bewegungen (Sekunden) |
+| `use_flush_callback_bang_bang` | `True` | moderner Druckpfad ueber Klippers `motion_queuing` (parallel ohne Druckkopf-Pause) |
+| `flush_callback_chunk_mm` | `45` | groessere Nachfoerder-Bloecke (Chunks) fuer hohen Durchsatz |
+| `interrupt_chunk_mm` | `3` | kleine Sicherheits-Teilschritte, damit bei vollem Buffer (`HALL2`/`HALL1`) schnell gestoppt wird |
 | `strict_print_start_guard` | `True` | kein AUTO-Feed vor echter Extrusion |
-| `high_flow_mm3s_threshold` | `24.0` | High-Flow-Schutz gegen Unterfoerderung |
-| `buffer_debug_metrics` | `True` | aktuell fuer Test-/Hardware-Analyse aktiv |
+| `high_flow_mm3s_threshold` | `24.0` | High-Flow-Schutz gegen Unterfoerderung (mm^3/s) |
+| `buffer_debug_metrics` | `True` | schreibt Diagnosedaten ins `klippy.log` (aktuell fuer Hardware-Tests aktiv) |
 
 ### Welche Debug-Schalter es gibt
 
@@ -750,9 +794,45 @@ nicht die eigentliche Ursache.
 
 ### Plugin startet nicht wegen `motion_queuing`
 
-Die aktuelle Konfiguration erwartet modernes Mainline-Klipper.
-Fehlt die API, bricht das Plugin heute absichtlich mit klarer Meldung ab,
-statt halb zu starten.
+**Was bedeutet dieser Fehler einfach gesagt?**
+Damit der Buffer parallel zum Druckkopf foerdern kann, ohne den Druckkopf
+auszubremsen, nutzt das Plugin die interne Klipper-Schnittstelle
+`motion_queuing`. Ist dein Klipper zu alt oder stammt es von einem
+Hersteller-Fork ohne diese Schnittstelle, bricht Klipper beim Start ab.
+
+Je nach exakter Fehlermeldung greift einer dieser drei Faelle:
+
+1. **`buffer_feeder requires Klipper's motion_queuing module` bzw. `Unable to load module 'motion_queuing'` (haeufigster Fall)**
+   - **Ursache:** In deiner Klipper-Installation fehlt die Datei `klippy/extras/motion_queuing.py` komplett. Das passiert fast immer bei **veraltetem Mainline-Klipper** (z. B. v0.12), **RatOS v2.1.x** (`Rat-OS/klipper`), einem **Hersteller-Fork** (z. B. vorinstalliertes Klipper auf Creality, Qidi, Sovol, Elegoo oder aelteren BTT-/Fly-Images) oder aelterem **Kalico** (bis `v2026.09.00`).
+   - **Loesung:** Auf **aktuelles offizielles Mainline-Klipper** aktualisieren. Auf geschlossenen Hersteller-Forks ohne `motion_queuing` startet dieses Plugin nicht; **Kalico** ist derzeit ebenfalls nicht offiziell unterstuetzt/getestet (auch neuere Staende ab `v2026.10.00` weichen u. a. bei Modul-/Import-Interna von Mainline-Klipper ab).
+
+2. **`buffer_feeder requires a newer motion_queuing API. Missing: ...`**
+   - **Ursache:** `motion_queuing` ist zwar vorhanden, aber ein aelterer Zwischenstand ohne alle benoetigten Funktionen (`allocate_trapq`, `lookup_trapq_append`, `check_step_generation_scan_windows`, `note_mcu_movequeue_activity`).
+   - **Loesung:** Mainline-Klipper weiter aktualisieren.
+
+3. **`use_flush_callback_bang_bang requires Klipper's motion_queuing.register_flush_callback() API` (oder `can_add_trapq=True`)**
+   - **Ursache:** `motion_queuing` existiert, ist aber zu alt fuer den modernen Druckpfad, den `lll.cfg` mit `use_flush_callback_bang_bang: True` aktiviert.
+   - **Loesung:** Am besten Mainline-Klipper aktualisieren. **Nur in diesem 3. Fall** kannst du als voruebergehenden Test in `lll.cfg` auf `use_flush_callback_bang_bang: False` umstellen (aelterer Timer-Pfad; hilft **nicht** bei Fall 1 oder 2).
+
+**Sonderfall RatOS v2.1.x & haeufige Fragen dazu:**
+
+- **Warum hilft ein RatOS-Update aktuell nicht?** Auch aktuelles **RatOS v2.1.x** pinnt bewusst den eigenen Fork `Rat-OS/klipper` (`ratos/v2.1.x`, Klipper `v0.12.0-402` + eigene `bed_mesh`/`gcode_macro`-Patches) ohne `motion_queuing.py`.
+- **Kann man `motion_queuing.py` einfach in Klipper v0.12 kopieren?** **Nein.** `motion_queuing.py` ist kein eigenstaendiges Plugin, sondern der in Klipper v0.13 ausgegliederte Kern-Scheduler (eng verzahnt mit `toolhead.py`, `stepper.py`, `mcu.py` und dem C-Code in `chelper`). Ein einfaches Mitliefern oder Kopieren funktioniert technisch nicht.
+- **Kann man in RatOS v2.1 einfach Mainline-Klipper drueberinstallieren?** **Nicht empfohlen.** RatOS-Konfigurationen (z. B. `split_delta_z = 0.001` und `log_points = False` in `[bed_mesh]`) sowie RatOS-Extensions (`ratos_hybrid_corexy`, `ratos_dual_carriage_extras`, `ratos_homing`, `beacon_*`) sind gegen den RatOS-v0.12-Fork gebaut und koennen auf Mainline-Klipper v0.13 brechen. Wenn du es testen willst, nutze dafuer besser ein separates SD-Image statt der laufenden RatOS-Installation.
+- **Standard-Mainline-Drucker (z. B. Voron 2.4):** Du brauchst **keine** RatOS-Patches in deinem Mainline-Klipper — bleibe einfach bei unveraendertem Mainline-Klipper, damit Moonraker-Updates sauber bleiben.
+
+**Schnell-Check auf deinem Drucker-Host (per SSH):**
+
+```bash
+ls ~/klipper/klippy/extras/motion_queuing.py
+grep -n "can_add_trapq" ~/klipper/klippy/extras/motion_queuing.py
+git -C ~/klipper log -1 --oneline
+```
+
+Wenn du Hilfe im Issue/Chat suchst, haenge bitte immer diese drei Dinge an:
+- die **exakte Fehlermeldung** aus Mainsail/Fluidd
+- deine `klippy.log`
+- die Ausgabe von `git -C ~/klipper log -1 --oneline` (bzw. Info, ob Hersteller-Firmware/Kalico laeuft)
 
 ### Sensoren wirken invertiert
 
@@ -823,10 +903,10 @@ aggressiv reagieren kann.
 
 Das Projekt kann viel, aber nicht alles:
 
-- nur ein Buffer gleichzeitig
+- kein automatischer Farbwechsler / MMU fuer 1 Druckkopf (Multi-Buffer ist fuer 1 Buffer pro eigenem Extruder gedacht, z. B. IDEX oder Toolchanger -- nicht fuer automatische Farbwechsel am selben Extruder)
 - keine persistente automatische Kalibrierung
 - keine Encoder-basierte Schlupferkennung
-- Abhaengigkeit von aktueller Mainline-Klipper-API
+- Abhaengigkeit von aktueller Mainline-Klipper-API (`motion_queuing`)
 
 ---
 

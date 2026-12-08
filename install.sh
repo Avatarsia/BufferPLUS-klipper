@@ -98,8 +98,45 @@ fi
 
 # ---------- Status ermitteln ----------
 
+status_klipper_motion_queuing() {
+    local mq_file="${KLIPPER_DIR}/klippy/extras/motion_queuing.py"
+    local sym missing=""
+    if [ ! -f "${mq_file}" ]; then
+        echo "missing"
+        return
+    fi
+    for sym in allocate_trapq lookup_trapq_append check_step_generation_scan_windows note_mcu_movequeue_activity; do
+        if ! grep -qE "def[[:space:]]+${sym}[[:space:]]*\(" "${mq_file}"; then
+            missing="${missing:+${missing}, }${sym}"
+        fi
+    done
+    if [ -n "${missing}" ]; then
+        echo "outdated_api:${missing}"
+        return
+    fi
+    if ! grep -qE 'def[[:space:]]+register_flush_callback[[:space:]]*\(' "${mq_file}" \
+        || ! grep -q 'can_add_trapq' "${mq_file}"; then
+        echo "no_flush_callback"
+        return
+    fi
+    echo "ok"
+}
+
+klipper_version_hint() {
+    local branch ver
+    if [ -d "${KLIPPER_DIR}/.git" ] && command -v git >/dev/null 2>&1; then
+        branch="$(git -C "${KLIPPER_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        ver="$(git -C "${KLIPPER_DIR}" describe --tags --always --dirty 2>/dev/null || true)"
+        if [ -n "${ver}" ] || [ -n "${branch}" ]; then
+            printf '%s (Branch: %s)' "${ver:-unbekannt}" "${branch:-unbekannt}"
+            return
+        fi
+    fi
+    echo "unbekannt"
+}
+
 status_extension() {
-    local link sub sub_src sub_dst sidecar_issues
+    local link sub sub_src sub_dst sidecar_issues old
     if [ -L "${EXT_TARGET}" ]; then
         link="$(readlink "${EXT_TARGET}")"
         if [ "${link}" != "${EXT_SOURCE}" ]; then
@@ -127,6 +164,16 @@ status_extension() {
             sidecar_issues="${sidecar_issues:+${sidecar_issues}, }${sub} (regular file)"
         else
             sidecar_issues="${sidecar_issues:+${sidecar_issues}, }${sub} (missing)"
+        fi
+    done
+
+    for old in "${EXT_TARGET_DIR}"/*; do
+        if [ -L "${old}" ] && [ ! -e "${old}" ]; then
+            case "$(readlink "${old}")" in
+                "${EXT_DIR}/"*)
+                    sidecar_issues="${sidecar_issues:+${sidecar_issues}, }$(basename "${old}") (stale symlink)"
+                    ;;
+            esac
         fi
     done
 
@@ -205,6 +252,14 @@ say "Klipper-Svc:   ${KLIPPER_SERVICE}"
 hr
 say "${C_BOLD}Aktueller Zustand:${C_RESET}"
 
+S_MQ="$(status_klipper_motion_queuing)"
+case "${S_MQ}" in
+    ok)                ok "Klipper motion_queuing: kompatibel (inkl. register_flush_callback/can_add_trapq)" ;;
+    missing)           miss "Klipper motion_queuing fehlt: ${KLIPPER_DIR}/klippy/extras/motion_queuing.py" ;;
+    outdated_api:*)    miss "Klipper motion_queuing zu alt (es fehlen: ${S_MQ#outdated_api:})" ;;
+    no_flush_callback) warn "Klipper motion_queuing vorhanden, aber ohne register_flush_callback(..., can_add_trapq=True)" ;;
+esac
+
 S_EXT="$(status_extension)"
 case "${S_EXT}" in
     installed)  ok "Extension-Symlink: ${EXT_TARGET}" ;;
@@ -244,6 +299,33 @@ case "${S_MR}" in
     missing)        miss "moonraker.conf: [update_manager buffer_feeder] fehlt (optional)" ;;
     no_moonraker)   warn "${MOONRAKER_CONF} nicht gefunden (Moonraker-Update-Manager wird übersprungen)" ;;
 esac
+
+if [ "${S_MQ}" != "ok" ]; then
+    hr
+    say "${C_RED}${C_BOLD}WARNUNG: Inkompatible Klipper-Version erkannt!${C_RESET}"
+    say "Erkanntes Klipper: $(klipper_version_hint)"
+    case "${S_MQ}" in
+        missing)
+            say "In ${KLIPPER_DIR}/klippy/extras/ fehlt 'motion_queuing.py'."
+            say "buffer_feeder startet auf diesem Klipper-Stand NICHT (typisch fuer"
+            say "Klipper v0.12, RatOS v2.1.x, Hersteller-Forks oder aelteres Kalico)."
+            say "Benoetigt wird aktuelles Mainline-Klipper mit motion_queuing."
+            ;;
+        outdated_api:*)
+            say "motion_queuing.py ist zu alt (es fehlen: ${S_MQ#outdated_api:})."
+            say "buffer_feeder startet auf diesem Stand NICHT — bitte Klipper aktualisieren."
+            ;;
+        no_flush_callback)
+            say "motion_queuing.py fehlt register_flush_callback(..., can_add_trapq=True)."
+            say "Die Standard-Konfig lll.cfg (use_flush_callback_bang_bang: True) startet"
+            say "damit NICHT — bitte aktuelles Mainline-Klipper verwenden."
+            ;;
+    esac
+    if ! ask_yn "Trotzdem mit der Installation fortfahren?" n; then
+        say "Abgebrochen — bitte zuerst Klipper aktualisieren (siehe README.md)."
+        exit 1
+    fi
+fi
 
 hr
 say "${C_BOLD}Auswahl der Schritte:${C_RESET}"
@@ -396,6 +478,17 @@ for ACT in $ACTIONS; do
                 fi
                 ln -sf "${sub_src}" "${sub_dst}"
                 ok "Sub-Modul-Symlink gesetzt: ${sub_dst}"
+            done
+            # Verwaiste Symlinks auf im Repo geloeschte Module entfernen.
+            for old_link in "${EXT_TARGET_DIR}"/*; do
+                if [ -L "${old_link}" ] && [ ! -e "${old_link}" ]; then
+                    case "$(readlink "${old_link}")" in
+                        "${EXT_DIR}/"*)
+                            rm -f "${old_link}"
+                            ok "Verwaisten Symlink entfernt: ${old_link}"
+                            ;;
+                    esac
+                fi
             done
             ;;
         cfg_copy)

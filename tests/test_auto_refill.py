@@ -6,7 +6,7 @@ import pytest
 from helpers import build_feeder, set_sensor_active
 from fakes_klipper import FakeConfig
 from klipper_extras import buffer_feeder
-from klipper_extras.buffer_auto_refill import AutoRefill
+from klipper_extras._buffer_motion import AutoRefill
 
 
 class Endstop:
