@@ -65,7 +65,12 @@ def run_case(klipper_path, feeder_module, case, unguarded=False):
         lib.steppersync_set_time(ss, 0., 48e6)
         sc = lib.syncemitter_get_stepcompress(se)
         lib.stepcompress_fill(sc, 0, 1200, 1, 2)
-        sk = lib.cartesian_stepper_alloc(b'x')
+        # Klipper f7e0207c (25.11.2026): cartesian_stepper_alloc nimmt einen
+        # Koeffizientenvektor statt eines Achsen-Zeichens. (1., 0., 0.) ist
+        # die Entsprechung des alten 'x'. Dieses Werkzeug pinnt Klipper NICHT,
+        # laeuft also gegen den installierten Stand.
+        # Siehe klipper_extras/buffer_feeder.py.
+        sk = lib.cartesian_stepper_alloc(1., 0., 0.)
         step_dist = 18.86 / (3200 * 50 / 17)
         lib.itersolve_set_trapq(sk, tq, step_dist)
         lib.syncemitter_set_stepper_kinematics(se, sk)
@@ -190,7 +195,7 @@ def run_case(klipper_path, feeder_module, case, unguarded=False):
             other_se = lib.steppersync_alloc_syncemitter(ss, b'diag2', 1)
             other_sc = lib.syncemitter_get_stepcompress(other_se)
             lib.stepcompress_fill(other_sc, 0, 1200, 3, 4)
-            other_sk = lib.cartesian_stepper_alloc(b'x')
+            other_sk = lib.cartesian_stepper_alloc(1., 0., 0.)
             lib.itersolve_set_trapq(other_sk, other_tq, step_dist)
             lib.syncemitter_set_stepper_kinematics(other_se, other_sk)
             other_stepper = MCU_stepper.__new__(MCU_stepper)
