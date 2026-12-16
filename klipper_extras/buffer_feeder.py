@@ -135,7 +135,18 @@ class BufferFeeder:
         self.trapq_append = self.sync.trapq_append
 
         self.stepper = stepper.PrinterStepper(config, units_in_radians=False)
-        self.stepper.setup_itersolve('cartesian_stepper_alloc', b'x')
+        # Klipper f7e0207c (25.11.2026, erstmals nach v0.14.0) stellte
+        # cartesian_stepper_alloc von einem Achsen-Zeichen auf einen
+        # Koeffizientenvektor um: (char axis) -> (double a_x, a_y, a_z).
+        # Mit dem alten b'x' bricht schon load_config_prefix ab
+        # ("expects 3 arguments, got 1"), Klippy startet also gar nicht —
+        # Hardware-Beleg: klippy.log 2026-12-16 07:18:19.
+        # (1., 0., 0.) ist die exakte Entsprechung des alten 'x'-Zweigs, der
+        # genau diesen Vektor gesetzt hat; die Umstellung ist semantisch
+        # neutral. Vorlage ist Klippers eigener Einzel-Stepper-Fall,
+        # manual_stepper.py:33 und force_move.py:40.
+        # siehe tests/test_itersolve_signature.py
+        self.stepper.setup_itersolve('cartesian_stepper_alloc', 1., 0., 0.)
         self.stepper.set_trapq(self.trapq)
         self.motion_queuing.check_step_generation_scan_windows()
 

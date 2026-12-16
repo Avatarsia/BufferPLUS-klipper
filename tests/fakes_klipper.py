@@ -295,8 +295,25 @@ class FakePrinterStepper:
         self.itersolve = None
         self.mcu = FakeMCU()
 
-    def setup_itersolve(self, alloc_name, axis):
-        self.itersolve = (alloc_name, axis)
+    def setup_itersolve(self, alloc_name, *params):
+        # Klipper-Vertrag seit f7e0207c (25.11.2026):
+        # cartesian_stepper_alloc(double a_x, double a_y, double a_z).
+        # Vorher nahm diese Methode genau ein Achsen-Zeichen entgegen und war
+        # damit grosszuegiger als Klipper — der Signaturbruch blieb in der
+        # gesamten gruenen Suite unsichtbar und schlug erst auf der Hardware
+        # auf (klippy.log 2026-12-16 07:18:19). Der Fake bildet jetzt die
+        # cffi-Pruefung nach. Scope bewusst eng: nur dieser Allokator, andere
+        # haben andere Signaturen.
+        # siehe tests/test_itersolve_signature.py
+        if alloc_name == 'cartesian_stepper_alloc':
+            ok = len(params) == 3 and all(
+                isinstance(p, (int, float)) and not isinstance(p, bool)
+                for p in params)
+            if not ok:
+                raise TypeError(
+                    "'struct stepper_kinematics *(*)(double, double, double)'"
+                    " expects 3 arguments, got %d" % len(params))
+        self.itersolve = (alloc_name,) + params
 
     def set_trapq(self, trapq):
         self.trapq = trapq
