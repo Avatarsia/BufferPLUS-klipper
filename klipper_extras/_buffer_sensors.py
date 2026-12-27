@@ -579,9 +579,9 @@ class SessionWatchdogMixin:
         return (self._state in (STATE_IDLE, STATE_AUTO) and not self._stepper_synced_to
                 and not self._pending_disable and not self._move_in_flight()
                 and self._pending_remaining_mm == 0.0)
-    def _can_idle_disable(self, p778_override, print_state_known):
+    def _can_idle_disable(self, print_blocked, print_state_known):
         return (self._state == STATE_IDLE or (
-            self._state == STATE_AUTO and not p778_override
+            self._state == STATE_AUTO and not print_blocked
             and print_state_known and self.idle_motor_disable))
 
     def _tick_idle_watchdog(self, eventtime):
@@ -590,16 +590,23 @@ class SessionWatchdogMixin:
             return
         self._log_idle_watchdog_blockers(eventtime)
         print_active, state_known, p778 = self._idle_watchdog_print_activity(eventtime)
-        if not (self._watchdog_hard_gates_clear() and not self._continuous_feed and not print_active
-                and not (self.hall_empty and not self.use_flush_callback_bang_bang)
-                and not (self.hall_full and (not self.idle_motor_disable or p778))):
+        if not self._watchdog_hard_gates_clear() or self._continuous_feed:
+            return
+        silent = self.idle_anchor_mode == 'silent'
+        # A full buffer only permits standby anchors with skip_enable.
+        if not silent and (print_active
+                           or (self.hall_empty and not self.use_flush_callback_bang_bang)
+                           or (self.hall_full and (not self.idle_motor_disable or p778))):
             return
         mcu_now = self._mcu_now()
         gap = mcu_now - self._last_move_end_time
         if gap <= self.idle_anchor_gap:
             return
-        if self.idle_anchor_mode == 'silent':
-            if not self._silent_idle_disabled and self._can_idle_disable(p778, state_known):
+        if silent:
+            # IDLE must de-energize after UNSYNC even during a print.
+            # AUTO needs known standby, including when P7-78 allows anchors.
+            if (not self._silent_idle_disabled
+                    and self._can_idle_disable(print_active or p778, state_known)):
                 self._silent_idle_disabled = True
                 self._schedule_stepper_disable()
                 logging.info("buffer_feeder: silent idle-disable (state=%s gap=%.1fs, "
@@ -634,11 +641,26 @@ class SessionWatchdogMixin:
         if active and self._last_mcu_flush_time > 0.0:
             silence = self._mcu_now() - self._last_mcu_flush_time
             if silence > self.idle_anchor_gap:
-                logging.info("buffer_feeder: print-block stale override "
-                             "(flush silent for %.1fs > %.1fs threshold, P7-78)",
-                             silence, self.idle_anchor_gap)
+                self._log_stale_override(eventtime, silence)
                 active, p778 = False, True
+        if not p778 and self._override_since is not None:
+            logging.info("buffer_feeder: print-block stale override cleared "
+                         "(duration=%.1fs ticks=%d, P7-78)",
+                         eventtime - self._override_since, self._override_ticks)
+            self._override_since, self._override_ticks = None, 0
         return active, known, p778
+
+    def _log_stale_override(self, eventtime, silence):
+        if self._override_since is None:
+            self._override_since = self._override_last_log_time = eventtime
+            logging.info("buffer_feeder: print-block stale override armed "
+                         "(flush silent for %.1fs > %.1fs threshold, P7-78)",
+                         silence, self.idle_anchor_gap)
+        elif eventtime - self._override_last_log_time >= self.idle_anchor_gap:
+            self._override_last_log_time = eventtime
+            logging.info("buffer_feeder: print-block stale override still active "
+                         "(flush silent for %.1fs, P7-78)", silence)
+        self._override_ticks += 1
 
     def _submit_idle_watchdog_anchor(self, mcu_now, gap_moves, _p778_override, _print_state_known):
         if self._last_move_end_time > mcu_now:

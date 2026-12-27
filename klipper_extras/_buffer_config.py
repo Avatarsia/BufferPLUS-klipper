@@ -276,7 +276,7 @@ _RUNTIME_DEFAULTS = dict(
         _load_phase3_hall_overflow_since _load_phase3_hall_full_drop_since
         _load_phase3_hall_overflow_drop_since _pending_submit_chunk_cap _auto_between_since
         _hall1_active_since _post_full_h3_since _feed_deadline_time _runout_filament_ref
-        _cooldown_deadline _main_timer _jam_timer""".split()),
+        _cooldown_deadline _main_timer _jam_timer _override_since""".split()),
     **dict.fromkeys("""
         _jam_active _overflow_interrupted_follow _stepcompress_primed _stepper_disable_in_progress
         _global_disable_in_progress _bang_bang_suspended _grip_follow_active
@@ -295,8 +295,9 @@ _RUNTIME_DEFAULTS = dict(
         _pending_remaining_mm _pending_direction _pending_speed _continuous_feed_speed
         _last_idle_anchor_time _last_mcu_flush_time _last_metrics_log_time
         _high_flow_carry_armed_until _post_full_recovery_until _last_msg_latch_maint
-        _benchmark_mode_until _print_phase_since _critical_action_guard_until""".split(), 0.0),
-    _overflow_resume_dir=0, _continuous_feed_direction=0, _state=STATE_INIT,
+        _benchmark_mode_until _print_phase_since _critical_action_guard_until
+        _override_last_log_time""".split(), 0.0),
+    _overflow_resume_dir=0, _continuous_feed_direction=0, _override_ticks=0, _state=STATE_INIT,
     _load_phase3_chunk_distance=10.0, _last_extruder_motion_time=-1e9, _benchmark_mode_reason="",
     _print_phase="inactive", _critical_action_guard_reason="", _startup_grace_seconds=2.0)
 
