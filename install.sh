@@ -10,6 +10,7 @@
 #   PRINTER_CFG_DIR      (default: ~/printer_data/config)
 #   MOONRAKER_CONF       (default: ~/printer_data/config/moonraker.conf)
 #   KLIPPER_SERVICE      (default: klipper)
+#   ENABLE_SPARSE_CHECKOUT (default: 1, 0 behaelt die Git-Dateiauswahl)
 
 set -eu
 
@@ -318,7 +319,7 @@ if [ "${S_MQ}" != "ok" ]; then
             ;;
     esac
     if ! ask_yn "Trotzdem mit der Installation fortfahren?" n; then
-        say "Abgebrochen — bitte zuerst Klipper aktualisieren (siehe README.md)."
+        say "Abgebrochen — bitte zuerst Klipper aktualisieren (https://github.com/Avatarsia/BufferPLUS-klipper#readme)."
         exit 1
     fi
 fi
@@ -470,6 +471,8 @@ say "${C_BOLD}Führe aus:${C_RESET}${ACTIONS}"
 hr
 
 # ---------- Ausführung ----------
+
+(cd "${REPO_DIR}" && bash tools/printer_checkout.sh)
 
 for ACT in $ACTIONS; do
     case "$ACT" in

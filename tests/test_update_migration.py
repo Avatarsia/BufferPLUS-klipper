@@ -50,7 +50,9 @@ class Printer:
         self.cfg.parent.mkdir(parents=True)
         self.remote.mkdir()
         self.git(self.remote, "init", "-b", "main")
+        self.git(self.remote, "config", "uploadpack.allowFilter", "true")
         for name in ("update.sh", "install.sh", "tools/migrate_update_config.py",
+                     "tools/printer.sparse", "tools/printer_checkout.sh",
                      "lll.cfg", "lll_macros.cfg"):
             (self.remote / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.remote / name)
@@ -537,8 +539,95 @@ def test_fast_forward_reexecs_new_script_before_install(printer):
     assert unrelated.is_symlink()
 
 
-def test_main_update_after_sparse_checkout(printer):
+DEV_FILES = ("README.md", "README.en.md", "tests/test_dev.py", "docs/dev.md",
+             "tools/dev.py", "printer_data/printer.cfg", ".understand-anything/meta.json")
+
+
+def publish_development_files(p, version):
+    for name in DEV_FILES:
+        path = p.remote / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"{name} {version}")
+    p.publish()
+
+
+def assert_filtered(p):
+    missing = p.git(p.repo, "rev-list", "--objects", "HEAD", "--missing=print").splitlines()
+    for name in DEV_FILES:
+        assert not (p.repo / name).exists()
+        assert "?" + p.git(p.remote, "rev-parse", "HEAD:" + name) in missing
+    assert p.git(p.repo, "status", "--porcelain") == ""
+
+
+@pytest.fixture
+def sparse_printer(printer):
+    version = printer.git(printer.remote, "version").split()[2]
+    if tuple(map(int, version.split(".")[:2])) < (2, 35):
+        pytest.skip("Printer checkout requires Git 2.35 or later")
+    return printer
+
+
+@pytest.mark.parametrize("mode", ["install", "update", "legacy", "fresh"])
+def test_printer_checkout_filters_future_transfers(sparse_printer, mode):
+    p = sparse_printer
+    publish_development_files(p, 1)
+    if mode == "fresh":
+        p.clone("main", "--single-branch", "--no-checkout", "--filter=blob:none")
+        rules = p.git(p.repo, "show", "HEAD:tools/printer.sparse")
+        p.git(p.repo, "sparse-checkout", "set", "--no-cone", *rules.splitlines())
+        p.git(p.repo, "checkout", "main")
+        assert_filtered(p)
+    else:
+        p.clone()
+    if mode == "legacy":
+        p.git(p.repo, "sparse-checkout", "set", "--no-cone", "/*", "!/tests/")
+    if mode in ("install", "fresh"):
+        p.install()
+    else:
+        p.update()
+    assert all(not (p.repo / name).exists() for name in DEV_FILES)
+    saved = p.cfg.read_bytes()
+    (p.remote / "lll_macros.cfg").write_text("# new macros")
+    publish_development_files(p, 2)
+    p.git(p.repo, "pull", "--ff-only")
+    assert_filtered(p)
+    assert p.macros.read_text() == "# new macros"
+    (p.remote / "klipper_extras/buffer_feeder.py").write_text("# new plugin")
+    publish_development_files(p, 3)
+    p.update()
+    assert_filtered(p)
+    assert (p.extras / "buffer_feeder.py").read_text() == "# new plugin"
+    assert p.cfg.read_bytes() == saved
+
+
+@pytest.mark.parametrize("mode", ["install", "update", "dirty_install", "old_git"])
+def test_keep_development_checkout(printer, mode):
     p = printer
+    publish_development_files(p, 1)
+    p.clone()
+    if mode == "dirty_install":
+        (p.repo / "README.md").write_text("local edits")
+    elif mode == "old_git":
+        git = p.repo.parent / "bin/git"
+        git.write_text('#!/bin/sh\nif [ "$1" = version ]; then echo "git version 2.30.2"; '
+                       'else exec /usr/bin/git "$@"; fi\n')
+        git.chmod(0o755)
+    else:
+        p.env["ENABLE_SPARSE_CHECKOUT"] = "0"
+    if mode in ("install", "dirty_install"):
+        p.install()
+    else:
+        result = p.update()
+        if mode == "old_git":
+            assert "2.35" in result.stderr
+    assert (p.repo / "README.md").read_text() == (
+        "local edits" if mode == "dirty_install" else "README.md 1")
+    assert (p.repo / "tests/test_dev.py").is_file()
+    assert "partialclonefilter" not in p.git(p.repo, "config", "--local", "--list")
+
+
+def test_main_update_after_sparse_checkout(sparse_printer):
+    p = sparse_printer
     p.clone("main", "--single-branch")
     (p.remote / "tests").mkdir()
     (p.remote / "tests/test_file.py").touch()
@@ -546,9 +635,12 @@ def test_main_update_after_sparse_checkout(printer):
     p.env.update(ENABLE_SPARSE_CHECKOUT="1", ROLLOVER_KLIPPY_LOG="0")
     p.update()
     (p.remote / "klipper_extras/_new.py").touch()
+    (p.remote / "tests/test_new.py").write_text("# new test")
     p.publish()
     p.update()
     assert not (p.repo / "tests").exists()
+    blob = p.git(p.remote, "rev-parse", "HEAD:tests/test_new.py")
+    assert "?" + blob in p.git(p.repo, "rev-list", "--objects", "HEAD", "--missing=print")
     assert (p.extras / "_new.py").samefile(p.repo / "klipper_extras/_new.py")
     assert p.calls.read_text() == "restart klipper\n" * 2
 

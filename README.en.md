@@ -131,11 +131,13 @@ Choose the path that matches your current setup. Always install, update, or migr
 
 ### Option 1: Fresh Installation on `main`
 
-1. **Clone the repository** (default branch is `main`):
+1. **Create the printer clone** (Git 2.35 or later). Git downloads the required files from `main` and skips tests, documentation and development tools.
    ```bash
    cd ~
-   git clone https://github.com/Avatarsia/BufferPLUS-klipper.git
-   cd BufferPLUS-klipper
+   git clone --filter=blob:none --no-checkout --single-branch --branch main https://github.com/Avatarsia/BufferPLUS-klipper.git &&
+   cd BufferPLUS-klipper &&
+   git show HEAD:tools/printer.sparse | git sparse-checkout set --no-cone --stdin &&
+   git checkout main
    ```
 2. **Run the interactive installer:**
    ```bash
@@ -169,12 +171,14 @@ git branch --show-current
 
 **Regular updates** — If `buffer_feeder` already appears in the update list and the macro link is in place, select it in Mainsail or Fluidd while the printer is idle. Moonraker updates the Git checkout on `main` and restarts the associated Klipper instance. The linked plugin and macros use the new code. Your local hardware settings stay in `lll.cfg`.
 
-**One-time setup** — If the entry or the link is missing and the branch is `main`, run the following while idle.
+**One-time setup** — If your clone still contains `README.md` or `tests/`, the Moonraker entry is missing or the macros are not linked yet, run the following once on `main` while idle. This also applies if Moonraker has already downloaded the new version.
 
 ```bash
 cd ~/BufferPLUS-klipper
 ./update.sh
 ```
+
+**What stays on the printer** — With Git 2.35 or later, the scripts limit a clean `main` clone to the files listed in [tools/printer.sparse](tools/printer.sparse). These include the plugin, configuration, macros, installation and update tools, license and Git control files. The initial migration may still download development files. Subsequent Moonraker updates use the Git filters. Git keeps history and previously downloaded data in `.git`. Older Git versions leave the checkout unchanged.
 
 **Run the update while the printer is idle.** Keep just `[include lll.cfg]` in `printer.cfg` for BufferPLUS. The new `lll.cfg` loads `[include lll_macros.cfg]` once. Edit pins, distances and diagnostics in your local `lll.cfg`. Editing the linked macro file changes the Git checkout and blocks the next update.
 
@@ -261,14 +265,14 @@ Both `install.sh` and `update.sh` support overriding standard paths and service 
 | `KLIPPER_SERVICE` | `klipper` | `install.sh`, `update.sh` | systemd service name to restart |
 | `MOONRAKER_URL` | `http://127.0.0.1:7125` | `update.sh` | Base URL for `klippy.log` rollover |
 | `ROLLOVER_KLIPPY_LOG` | `1` | `update.sh` | `1` = roll over `klippy.log` before restart, `0` = skip |
-| `ENABLE_SPARSE_CHECKOUT` | `0` | `update.sh` | Opt-in (`1`) Git sparse-checkout excluding `/tests/` on the printer |
+| `ENABLE_SPARSE_CHECKOUT` | `1` | `install.sh`, `update.sh` | `0` leaves the existing checkout and download filters unchanged. |
 
 Examples:
 
 ```bash
 ROLLOVER_KLIPPY_LOG=0 ./update.sh
 MOONRAKER_URL=http://127.0.0.1:7125 MOONRAKER_CONF=~/printer_data/config/moonraker.conf ./update.sh
-ENABLE_SPARSE_CHECKOUT=1 ./update.sh
+ENABLE_SPARSE_CHECKOUT=0 ./update.sh
 ```
 
 ### Symlinks in `klippy/extras`
@@ -797,6 +801,8 @@ Data-flow summary:
 ## Tests, Tools, and Known Limits
 
 ### Unit and Integration Tests with `pytest`
+
+For development, use a separate full clone with `git clone https://github.com/Avatarsia/BufferPLUS-klipper.git`.
 
 The test suite lives in `tests/` (configured via `pytest.ini`) and runs without printer hardware using Klipper fakes (`tests/fakes_klipper.py`):
 

@@ -11,6 +11,7 @@
 #   ENABLE_MOONRAKER_UPDATER (default: 1, 0 laesst moonraker.conf unveraendert)
 #   MOONRAKER_URL     (default: http://127.0.0.1:7125)
 #   ROLLOVER_KLIPPY_LOG (default: 1)
+#   ENABLE_SPARSE_CHECKOUT (default: 1, 0 behaelt die Git-Dateiauswahl)
 
 set -eu
 
@@ -26,7 +27,6 @@ EXT_SOURCE="${REPO_DIR}/klipper_extras/buffer_feeder.py"
 EXT_TARGET="${KLIPPER_DIR}/klippy/extras/buffer_feeder.py"
 EXT_DIR="${REPO_DIR}/klipper_extras"
 EXT_TARGET_DIR="${KLIPPER_DIR}/klippy/extras"
-ENABLE_SPARSE_CHECKOUT="${ENABLE_SPARSE_CHECKOUT:-0}"
 CFG_SOURCE="${REPO_DIR}/lll.cfg"
 CFG_TARGET="${PRINTER_CFG_DIR}/lll.cfg"
 
@@ -161,24 +161,7 @@ SUDO=""
 cd "${REPO_DIR}"
 update_checkout "$@"
 
-# ---------- 0) Optional: Drucker-Modus ohne tests/ ----------
-# Sparse-Checkout ist opt-in. Aktivierung explizit via:
-#   ENABLE_SPARSE_CHECKOUT=1 ./update.sh
-if [ "${ENABLE_SPARSE_CHECKOUT}" = "1" ]; then
-    SPARSE_FILE="$(git rev-parse --git-path info/sparse-checkout)"
-    if [ "$(git config --get core.sparseCheckout 2>/dev/null || true)" != "true" ]; then
-        echo "[update] Aktiviere sparse-checkout (opt-in, ohne tests/)"
-        git config core.sparseCheckout true
-        mkdir -p "$(dirname "${SPARSE_FILE}")"
-        cat > "${SPARSE_FILE}" <<'EOF'
-/*
-!/tests/
-EOF
-        git read-tree -m -u HEAD
-    fi
-else
-    echo "[update] Sparse-checkout bleibt unveraendert (opt-in via ENABLE_SPARSE_CHECKOUT=1)"
-fi
+bash tools/printer_checkout.sh
 
 # ---------- 1) Konfiguration nach erfolgreichem Git-Update ----------
 [ -f "${EXT_SOURCE}" ] || fail "${EXT_SOURCE} nicht gefunden"

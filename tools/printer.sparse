@@ -1,0 +1,12 @@
+/.gitattributes
+/.gitignore
+/LICENSE
+/install.sh
+/update.sh
+/klipper_extras/*.py
+!/klipper_extras/__init__.py
+/lll.cfg
+/lll_macros.cfg
+/tools/migrate_update_config.py
+/tools/printer.sparse
+/tools/printer_checkout.sh
