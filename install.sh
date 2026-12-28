@@ -231,12 +231,7 @@ status_printer_cfg_pauseresume() {
 }
 
 status_moonraker() {
-    [ -f "${MOONRAKER_CONF}" ] || { echo "no_moonraker"; return; }
-    if grep -qE '^\s*\[update_manager\s+buffer_feeder\]' "${MOONRAKER_CONF}"; then
-        echo "present"
-    else
-        echo "missing"
-    fi
+    python3 "${REPO_DIR}/tools/migrate_update_config.py" --moonraker-status "${MOONRAKER_CONF}"
 }
 
 # ---------- Banner + Status ----------
@@ -296,7 +291,8 @@ esac
 S_MR="$(status_moonraker)"
 case "${S_MR}" in
     present)        ok "moonraker.conf enthält [update_manager buffer_feeder]" ;;
-    missing)        miss "moonraker.conf: [update_manager buffer_feeder] fehlt (optional)" ;;
+    missing)        miss "Moonraker-Updates fuer buffer_feeder einrichten (optional)" ;;
+    manual)         warn "Moonraker-Konfiguration separat pruefen (unveraendert)" ;;
     no_moonraker)   warn "${MOONRAKER_CONF} nicht gefunden (Moonraker-Update-Manager wird übersprungen)" ;;
 esac
 
@@ -451,7 +447,7 @@ if [ -f "${PRINTER_CFG}" ] && [ "${S_PR}" = "missing" ]; then
 fi
 
 # 5) Moonraker
-if [ "${S_MR}" = "missing" ] && want "${S_MR}" "[update_manager buffer_feeder] in moonraker.conf ergänzen (optional, für Auto-Update)"; then
+if [ "${S_MR}" = "missing" ] && want "${S_MR}" "Updates in Mainsail/Fluidd ueber Moonraker einrichten"; then
     ACTIONS="${ACTIONS} mr"
 fi
 
@@ -564,19 +560,7 @@ for ACT in $ACTIONS; do
             fi
             ;;
         mr)
-            cp -a "${MOONRAKER_CONF}" "${MOONRAKER_CONF}.bak.$(date +%Y%m%d-%H%M%S)"
-            cat <<EOF >> "${MOONRAKER_CONF}"
-
-# Auto-eingefügt durch BufferPLUS-klipper installer
-[update_manager buffer_feeder]
-type: git_repo
-path: ${REPO_DIR}
-origin: https://github.com/Avatarsia/BufferPLUS-klipper.git
-primary_branch: ${CURRENT_BRANCH}
-is_system_service: False
-managed_services: ${KLIPPER_SERVICE}
-EOF
-            ok "Moonraker-Update-Manager-Eintrag ergänzt (Backup erstellt)."
+            python3 "${REPO_DIR}/tools/migrate_update_config.py" --moonraker "${MOONRAKER_CONF}"
             ;;
     esac
 done
@@ -610,7 +594,7 @@ for ACT in $ACTIONS; do
         cfg_replace_link)        say "  - Config-Symlink ersetzt durch Kopie: ${CFG_TARGET} (alte Datei in ${CFG_TARGET}.bak.*)" ;;
         cfg_replace_with_backup) say "  - Config überschrieben mit Repo-Version: ${CFG_TARGET} (lokale Version in ${CFG_TARGET}.bak.*)" ;;
         inc)                     say "  - [include lll.cfg] an printer.cfg angehängt (Backup: ${PRINTER_CFG}.bak.*)" ;;
-        mr)                      say "  - [update_manager buffer_feeder] in moonraker.conf ergänzt (Backup: ${MOONRAKER_CONF}.bak.*)" ;;
+        mr)                      say "  - Moonraker neu starten, dann buffer_feeder in Mainsail/Fluidd aktualisieren." ;;
     esac
 done
 [ "${RESTART}" = "1" ] && say "  - Klipper-Service neu gestartet."

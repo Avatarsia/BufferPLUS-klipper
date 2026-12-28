@@ -8,6 +8,7 @@
 #   PRINTER_CFG_DIR   (default: ~/printer_data/config)
 #   MOONRAKER_CONF    (default: ${PRINTER_CFG_DIR}/moonraker.conf)
 #   KLIPPER_SERVICE   (default: klipper)
+#   ENABLE_MOONRAKER_UPDATER (default: 1, 0 laesst moonraker.conf unveraendert)
 #   MOONRAKER_URL     (default: http://127.0.0.1:7125)
 #   ROLLOVER_KLIPPY_LOG (default: 1)
 
@@ -190,7 +191,11 @@ for sub in buffer_feeder.py "${EXT_SUB_MODULES[@]}"; do
             fail "Fremde Datei oder Verknuepfung: ${dst}"
     fi
 done
-python3 tools/migrate_update_config.py "${CFG_SOURCE}" "${CFG_TARGET}" "${MOONRAKER_CONF}"
+config_args=("${CFG_SOURCE}" "${CFG_TARGET}")
+if [ "${ENABLE_MOONRAKER_UPDATER:-1}" != 0 ]; then
+    config_args+=("${MOONRAKER_CONF}")
+fi
+python3 tools/migrate_update_config.py "${config_args[@]}"
 
 # ---------- 2) Extension-Symlinks ----------
 echo "[update] Extension-Symlink: ${EXT_TARGET} -> ${EXT_SOURCE}"

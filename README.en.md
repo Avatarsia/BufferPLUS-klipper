@@ -146,7 +146,7 @@ Choose the path that matches your current setup. Always install, update, or migr
    - copies `lll.cfg` to `~/printer_data/config/lll.cfg` (directly editable in Mainsail/Fluidd)
    - links `~/printer_data/config/lll_macros.cfg` to the macro file in the repository
    - adds `[include lll.cfg]` to `~/printer_data/config/printer.cfg` (safely **before** any existing `SAVE_CONFIG` block)
-   - optionally adds `[update_manager buffer_feeder]` to `~/printer_data/config/moonraker.conf`
+   - optionally sets up `buffer_feeder` in Moonraker. Restart Moonraker once if the script changed the configuration.
    - optionally restarts Klipper (`sudo systemctl restart klipper`)
 3. **Set your USB serial ID and pins in `~/printer_data/config/lll.cfg`** (`serial:` under `[mcu LLL_PLUS]`). Restart Klipper after saving, even if the installer already restarted the service.
    ```bash
@@ -167,7 +167,9 @@ cd ~/BufferPLUS-klipper
 git branch --show-current
 ```
 
-If it prints `main`, all future updates simply require:
+**Regular updates** — If `buffer_feeder` already appears in the update list and the macro link is in place, select it in Mainsail or Fluidd while the printer is idle. Moonraker updates the Git checkout on `main` and restarts the associated Klipper instance. The linked plugin and macros use the new code. Your local hardware settings stay in `lll.cfg`.
+
+**One-time setup** — If the entry or the link is missing and the branch is `main`, run the following while idle.
 
 ```bash
 cd ~/BufferPLUS-klipper
@@ -178,9 +180,9 @@ cd ~/BufferPLUS-klipper
 
 `./update.sh` checks for a clean working tree, fast-forwards `main` from `origin/main`, re-executes itself if `update.sh` changed, migrates recognized legacy config templates/standard macro bodies and the Moonraker entry (with backups), updates all extension symlinks, rolls over `klippy.log` via Moonraker (configurable), and restarts Klipper.
 
-**One-time migration for Moonraker users**
+If the script changed `moonraker.conf`, restart Moonraker once from the UI or with `sudo systemctl restart moonraker`. Refresh the update list and check for `buffer_feeder`.
 
-Run `./update.sh` once for the split. A Git update through Moonraker alone does not create the link in your config directory. If your old `lll.cfg` links to the repository and Klipper reports a missing `lll_macros.cfg`, run `./update.sh` to restore the link. Moonraker can then update the linked macros along with the repository.
+Keep `./update.sh` for repairs and migrations. Moonraker does not run shell scripts after a Git update. If Klipper reports a missing `lll_macros.cfg`, use the script to restore the link. Custom macros kept inline in `lll.cfg` remain your responsibility.
 
 ### Option 3: Legacy Installations and Migration from Older Branches
 
@@ -224,9 +226,7 @@ git branch --show-current
 # Expected output: main
 ```
 
-If `update.sh` updated `moonraker.conf` to `primary_branch: main`, also restart Moonraker (`sudo systemctl restart moonraker`).
-
-From then on, future updates are simply `./update.sh`.
+If `moonraker.conf` changed, restart Moonraker once. For future updates, select `buffer_feeder` in Mainsail or Fluidd.
 
 #### 4. Abort behavior on dirty or diverging clones
 
@@ -257,6 +257,7 @@ Both `install.sh` and `update.sh` support overriding standard paths and service 
 | `KLIPPER_DIR` | `~/klipper` | `install.sh`, `update.sh` | Klipper directory (`klippy/extras/`) |
 | `PRINTER_CFG_DIR` | `~/printer_data/config` | `install.sh`, `update.sh` | Directory containing `lll.cfg` and `printer.cfg` |
 | `MOONRAKER_CONF` | `${PRINTER_CFG_DIR}/moonraker.conf` | `install.sh`, `update.sh` | Path to `moonraker.conf` (supports custom paths) |
+| `ENABLE_MOONRAKER_UPDATER` | `1` | `update.sh` | Set to `0` to leave Moonraker configuration untouched. |
 | `KLIPPER_SERVICE` | `klipper` | `install.sh`, `update.sh` | systemd service name to restart |
 | `MOONRAKER_URL` | `http://127.0.0.1:7125` | `update.sh` | Base URL for `klippy.log` rollover |
 | `ROLLOVER_KLIPPY_LOG` | `1` | `update.sh` | `1` = roll over `klippy.log` before restart, `0` = skip |
@@ -289,23 +290,24 @@ ENABLE_SPARSE_CHECKOUT=1 ./update.sh
   - If `lll.cfg` matches a known unmodified legacy template (by Git blob hash, and is not a symlink), the script creates a backup (`lll.cfg.bak.*`) in the same directory and atomically replaces it with the new template.
   - With custom hardware settings and an unmodified standard macro block at the end of the file, the updater backs up `lll.cfg` and replaces only that block with `[include lll_macros.cfg]`. Your settings stay intact. Subsequent updates deliver macros through the symlink and restore the link if missing.
   - Custom macros, changed macro variables or additional sections at the end keep the macros inline. The updater can still upgrade recognized stock `gcode:` bodies of `LOAD_FILAMENT` and `BUFFER_BASELINE_RUN` after a backup if all required `variable_*` entries exist. It preserves custom bodies and variable values. Compare local macros with `lll_macros.cfg` before switching manually.
-  - In `moonraker.conf`, only `primary_branch` inside `[update_manager buffer_feeder]` is updated/added to `main` (with a `moonraker.conf.bak.*` backup). All other `[update_manager ...]` sections remain untouched.
+  - The scripts back up `moonraker.conf` before adding missing update sections or completing the existing `buffer_feeder` entry. They check includes for conflicts. If the entry is in an included file and needs changes, edit that file directly. Do not add a second entry.
 
 ### Moonraker Integration and Log Rollover
 
-Recommended section in `~/printer_data/config/moonraker.conf` (optionally added by `install.sh` and migrated to `primary_branch: main` by `update.sh`):
+For manual setup, check `~/printer_data/config/moonraker.conf` and its includes. Each section must exist only once. Use your actual repository path.
 
 ```ini
+[update_manager]
+
 [update_manager buffer_feeder]
 type: git_repo
 path: ~/BufferPLUS-klipper
 origin: https://github.com/Avatarsia/BufferPLUS-klipper.git
 primary_branch: main
-is_system_service: False
 managed_services: klipper
 ```
 
-Restart Moonraker after editing `moonraker.conf` (`sudo systemctl restart moonraker`).
+Restart Moonraker after editing `moonraker.conf` (`sudo systemctl restart moonraker`). Use `managed_services: klipper` even for multiple printers. [Moonraker](https://moonraker.readthedocs.io/en/latest/configuration/#git-repo-configuration) resolves the service name. Its `install_script` option does not run `update.sh`.
 
 Before restarting Klipper, `update.sh` posts `{"application":"klipper"}` to `${MOONRAKER_URL}/server/logs/rollover` by default so each update starts with a fresh `klippy.log`. If `curl` is missing or Moonraker is unreachable, the rollover is skipped without error; set `ROLLOVER_KLIPPY_LOG=0 ./update.sh` to disable it for a run.
 
@@ -868,7 +870,7 @@ The summary reports `min_feed_floor` clamping, `target_speed` behavior, `HALL3`/
 
 ## Flashing Firmware
 
-> **Board setup only.** Use `./update.sh` for plugin updates. The DFU command includes `mass-erase` and erases the selected controller’s flash. Verify the board, target device and bootloader offset first.
+> **Board setup only.** Use Moonraker or `./update.sh` for plugin updates. The DFU command includes `mass-erase` and erases the selected controller’s flash. Verify the board, target device and bootloader offset first.
 
 Short summary for the Mellow LLL Plus board (STM32F072):
 

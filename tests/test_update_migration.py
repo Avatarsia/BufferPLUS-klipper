@@ -1,5 +1,6 @@
 """Real Git and Bash, isolated printer directories and stub services."""
 
+import configparser
 import os
 from pathlib import Path
 import shutil
@@ -195,7 +196,12 @@ def test_custom_pins_and_other_moonraker_sections_unchanged(printer, symlink):
     p.update()
     assert p.cfg.is_symlink() == symlink
     assert p.cfg.read_bytes() == custom
-    assert p.moon.read_bytes() == moon.replace(b"old-branch", b"main")
+    updated = p.moon.read_bytes()
+    check_manager(p, p.moon)
+    assert b"  primary_branch = main  ; keep\r\n" in updated
+    assert updated.startswith(moon.split(b"  primary_branch")[0])
+    assert b"[update_manager buffer_feeder2]\r\nprimary_branch: elsewhere" in updated
+    assert b"\n" not in updated.replace(b"\r\n", b"")
     backup, = p.cfg.parent.glob("*.bak.*")
     assert backup.read_bytes() == moon
 
@@ -342,20 +348,162 @@ def test_install_and_repair_macro_include(printer):
     assert "lll_macros.cfg" not in config.read_text()
 
 
+def check_manager(p, config):
+    parser = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#", ";"))
+    parser.read(config)
+    assert parser.has_section("update_manager")
+    manager = parser["update_manager buffer_feeder"]
+    assert manager["type"] == "git_repo"
+    assert manager["origin"] == "https://github.com/Avatarsia/BufferPLUS-klipper.git"
+    assert manager["primary_branch"] == "main"
+    assert manager["path"] == str(p.repo)
+    assert manager["managed_services"] == "klipper"
+    assert "install_script" not in manager
+
+
+@pytest.mark.parametrize("action", ["install", "update"])
+def test_moonraker_setup_then_git_only_update(printer, action):
+    p = printer
+    p.clone()
+    p.env["KLIPPER_SERVICE"] = "klipper-2"
+    original = b"[server]\n[update_manager other]\nprimary_branch: dev"
+    p.moon.write_bytes(original)
+    result = getattr(p, action)()
+    assert "Moonraker neu starten" in result.stdout
+    check_manager(p, p.moon)
+    assert p.moon.read_bytes().startswith(original + b"\n")
+    getattr(p, action)()
+    backup, = p.moon.parent.glob("moonraker.conf.bak.*")
+    assert backup.read_bytes() == original
+    hardware = p.cfg.read_bytes().replace(b"LLL_PLUS:PC13", b"mine:PD1")
+    p.cfg.write_bytes(hardware)
+    macros = p.macros.read_bytes() + b"# next release\n"
+    (p.remote / "lll_macros.cfg").write_bytes(macros)
+    (p.remote / "klipper_extras/buffer_feeder.py").write_text("# new plugin\n")
+    p.publish()
+    p.git(p.repo, "pull", "--ff-only")
+    assert p.macros.read_bytes() == macros
+    assert (p.extras / "buffer_feeder.py").read_text() == "# new plugin\n"
+    assert p.cfg.read_bytes() == hardware
+
+
+@pytest.mark.parametrize("action", ["install", "update"])
+def test_moonraker_nested_includes_do_not_duplicate_manager(printer, action):
+    p = printer
+    p.clone()
+    p.moon.write_text("[server]\n[include extras/*.conf] # managed\n")
+    extra = p.moon.parent / "extras"
+    extra.mkdir()
+    (extra / "ui.conf").write_text("[update_manager]\n[include ../buffer.conf]\n")
+    section = p.moon.parent / "buffer.conf"
+    section.write_text("[update_manager buffer_feeder]\ntype: git_repo\n"
+                       f"path: {p.repo}\nprimary_branch: main\nmanaged_services: klipper\n"
+                       "origin: https://github.com/Avatarsia/BufferPLUS-klipper.git\n")
+    getattr(p, action)()
+    assert b"update_manager" not in p.moon.read_bytes()
+    assert not list(p.moon.parent.rglob("*.bak.*"))
+
+
+def test_moonraker_base_in_include_and_existing_config_symlink(printer):
+    p = printer
+    p.clone()
+    p.moon.symlink_to("custom.conf")
+    p.moon.write_text("[server]\n[include ui.conf]\n")
+    ui = p.moon.parent / "ui.conf"
+    ui.write_text("[update_manager]\nrefresh_interval: 48\n")
+    p.update()
+    assert p.moon.is_symlink()
+    assert "[update_manager]" not in p.moon.read_text()
+    assert "[update_manager buffer_feeder]" in p.moon.read_text()
+    assert ui.read_text() == "[update_manager]\nrefresh_interval: 48\n"
+    assert "bereits eingerichtet" in p.update().stdout
+
+
+@pytest.mark.parametrize("include", ["missing.conf", "moonraker.conf"])
+def test_moonraker_unresolved_includes_leave_config_untouched(printer, include):
+    p = printer
+    p.clone()
+    original = f"[server]\n[include {include}]\n"
+    p.moon.write_text(original)
+    assert "Bitte pruefen" in p.update().stderr
+    assert p.moon.read_text() == original
+    assert not list(p.moon.parent.glob("*.bak.*"))
+
+
+def test_moonraker_existing_multi_instance_and_custom_options(printer):
+    p = printer
+    p.clone()
+    p.moon.write_text("[server]\n[update_manager]\nrefresh_interval: 48\n"
+                      "[update_manager buffer_feeder]\nmanaged_services: klipper-2 # test\n"
+                      "primary_branch: old\npinned_commit: 12345678\n")
+    p.install()
+    check_manager(p, p.moon)
+    assert "managed_services: klipper # test" in p.moon.read_text()
+    assert "pinned_commit: 12345678" in p.moon.read_text()
+    assert "refresh_interval: 48" in p.moon.read_text()
+
+
+@pytest.mark.parametrize("section", [
+    "[update_manager buffer_feeder]\norigin: https://example.org/other.git",
+    "[update_manager buffer_feeder]\ntype: zip",
+    "[update_manager buffer_feeder]\npath: ~/another-clone",
+    "[update_manager custom_name]\npath: {repo}",
+])
+def test_preserve_other_moonraker_installations(printer, section):
+    p = printer
+    p.clone()
+    original = "[server]\n[update_manager]\n" + section.format(repo=p.repo)
+    p.moon.write_text(original)
+    p.update()
+    assert p.moon.read_text() == original
+
+
+@pytest.mark.parametrize("service", ["moonraker", "", "custom"])
+def test_moonraker_custom_service_needs_manual_setup(printer, service):
+    p = printer
+    p.clone()
+    original = ("[server]\n[update_manager]\n[update_manager buffer_feeder]\n"
+                f"managed_services: {service}\nprimary_branch: old\n")
+    p.moon.write_text(original)
+    result = p.update()
+    assert "managed_services" in result.stderr
+    assert "eingerichtet" not in result.stdout
+    assert p.moon.read_text() == original
+
+
+def test_moonraker_ambiguous_multiline_section_remains_untouched(printer):
+    p = printer
+    p.clone()
+    original = ("[server]\nnotes:\n  [update_manager buffer_feeder]\n  example\n"
+                "[update_manager buffer_feeder]\nprimary_branch: old\n")
+    p.moon.write_text(original)
+    assert "Bitte pruefen" in p.update().stderr
+    assert p.moon.read_text() == original
+
+
+def test_moonraker_broken_link_warns_without_overwriting(printer):
+    p = printer
+    p.clone()
+    p.moon.symlink_to("missing.conf")
+    assert "Bitte pruefen" in p.update().stderr
+    assert p.moon.is_symlink() and not p.moon.exists()
+
+
 def test_moonraker_override_and_missing_option(printer):
     p = printer
     p.clone()
     p.moon.write_bytes(b"[update_manager other]\nprimary_branch: dev\n")
+    p.env["ENABLE_MOONRAKER_UPDATER"] = "0"
     p.update()
     assert p.moon.read_bytes() == b"[update_manager other]\nprimary_branch: dev\n"
     assert not list(p.cfg.parent.glob("*.bak.*"))
     other = p.moon.with_name("custom.conf")
+    del p.env["ENABLE_MOONRAKER_UPDATER"]
     p.env["MOONRAKER_CONF"] = str(other)
     other.write_bytes(b"[update_manager buffer_feeder]\n[other]\nprimary_branch: dev")
     p.update()
-    assert other.read_bytes() == (
-        b"[update_manager buffer_feeder]\nprimary_branch: main\n[other]\nprimary_branch: dev"
-    )
+    check_manager(p, other)
+    assert b"[other]\nprimary_branch: dev" in other.read_bytes()
 
 
 def test_no_overwrite_of_unrelated_extension(printer):

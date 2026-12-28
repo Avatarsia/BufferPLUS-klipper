@@ -1,5 +1,6 @@
 """Migrate only known BufferPLUS defaults. Never reserialize user INI files."""
 
+import configparser
 import hashlib
 import os
 from pathlib import Path
@@ -140,43 +141,159 @@ def migrate_lll(source, target):
     print("[update] lll.cfg aktualisiert:", target)
 
 
-def migrate_moonraker(path):
+MOONRAKER_SECTION = "update_manager buffer_feeder"
+ORIGIN = "https://github.com/Avatarsia/BufferPLUS-klipper.git"
+
+
+def parse_moonraker(data):
+    config = configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#", ";"))
+    config.read_string(data.decode("utf-8-sig"))
+    return config
+
+
+def manager_sections(path, data, seen):
+    """Inspect includes for conflicts. Only the selected config may be written."""
+    real = path.resolve()
+    if real in seen:
+        raise ValueError(f"Wiederholtes Include: {path}")
+    seen.add(real)
+    config = parse_moonraker(data)
+    for name in config.sections():
+        if name.startswith("include "):
+            pattern = name[8:].strip()
+            directory = Path("/") if pattern.startswith("/") else path.parent
+            matches = sorted(directory.glob(pattern.lstrip("/")))
+            if not matches:
+                raise ValueError(f"Include fehlt: {pattern}")
+            for child in matches:
+                if not child.is_file():
+                    raise ValueError(f"Ungueltiges Include: {child}")
+                yield from manager_sections(child, child.read_bytes(), seen)
+        elif name == "update_manager" or name.startswith("update_manager "):
+            yield path, name, config[name]
+
+
+def complete_manager(data, current, options, newline):
+    """Edit only recognized single-line settings, preserving comments and CRLF."""
+    lines = data.splitlines(keepends=True)
+    headers = [i for i, line in enumerate(lines)
+               if re.match(rb"\s*\[update_manager buffer_feeder\]", line)]
+    if len(headers) != 1:
+        raise ValueError("Abschnitt buffer_feeder nicht eindeutig")
+    start = headers[0]
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].lstrip().startswith(b"[")), len(lines))
+    if end < len(lines) and not lines[end].startswith(b"["):
+        raise ValueError("Eingerueckter Abschnitt oder mehrzeiliger Wert")
+    for i in range(start + 1, end):
+        match = re.match(rb"(\s*(primary_branch|managed_services)[ \t]*[:=][ \t]*)"
+                         rb"([^ \t\r\n#;]+)", lines[i], re.I)
+        if not match:
+            continue
+        key = match[2].decode().lower()
+        if match[3].decode() != current.get(key):
+            continue
+        if key == "managed_services" and not re.fullmatch(r"klipper[-_@]\S+", current[key]):
+            continue
+        lines[i] = match[1] + options[key].encode() + lines[i][match.end():]
+    missing = [f"{k}: {v}".encode() + newline for k, v in options.items() if k not in current]
+    if missing and not lines[end - 1].endswith(b"\n"):
+        lines[end - 1] += newline
+    lines[end:end] = missing
+    return b"".join(lines)
+
+
+def check_manager_options(section, owner):
+    if "klipper" not in section.get("managed_services", "").split():
+        raise ValueError(f"managed_services in {owner} muss klipper enthalten")
+    if (section.get("primary_branch") != "main" or not section.get("path")
+            or not section.get("origin") or section.get("type") != "git_repo"):
+        raise ValueError(f"[{MOONRAKER_SECTION}] in {owner} separat pruefen")
+
+
+def moonraker_config(path, original, repo):
+    options = {
+        "type": "git_repo", "path": str(repo), "origin": ORIGIN,
+        "primary_branch": "main", "managed_services": "klipper",
+    }
+    base = False
+    current = None
+    local = False
+    for owner, name, section in manager_sections(path, original, set()):
+        if name == "update_manager":
+            base = True
+            continue
+        location = section.get("path")
+        same_path = location and Path(location).expanduser().resolve() == repo
+        if name != MOONRAKER_SECTION:
+            if same_path:
+                raise ValueError(f"{repo} bereits unter [{name}] in {owner}")
+            continue
+        origin = section.get("origin", ORIGIN).lower().rstrip("/")
+        if (current is not None or section.get("type", "git_repo") != "git_repo"
+                or origin not in (ORIGIN.lower(), ORIGIN.lower()[:-4])
+                or (location is not None and not same_path)):
+            raise ValueError(f"Abweichender Eintrag [{name}] in {owner}")
+        current = section
+        local = owner == path
+        if not local:
+            check_manager_options(current, owner)
+
+    newline = b"\r\n" if b"\r\n" in original else b"\n"
+    data = original
+    if local:
+        data = complete_manager(data, current, options, newline)
+    additions = []
+    if not base:
+        additions.append("[update_manager]")
+    if current is None:
+        additions.append(f"[{MOONRAKER_SECTION}]")
+        additions.extend(f"{k}: {v}" for k, v in options.items())
+    if additions:
+        data += newline + newline.join(line.encode() for line in additions) + newline
+    if local or current is None:
+        # Validate the resulting section before writing even a partial change.
+        check_manager_options(parse_moonraker(data)[MOONRAKER_SECTION], path)
+    return data
+
+
+def migrate_moonraker(path, repo, check=False):
     if not path.exists() and not path.is_symlink():
-        return
-    path = path.resolve(strict=True)
-    original = path.read_bytes()
-    lines = original.splitlines(keepends=True)
-    start = None
-    key = None
-    for index, line in enumerate(lines):
-        if line.lstrip().startswith(b"["):
-            if start is not None:
-                break
-            if re.match(rb"\s*\[update_manager buffer_feeder\]\s*(?:[#;]|$)", line):
-                start = index
-        elif start is not None:
-            key = re.match(rb"(\s*primary_branch[ \t]*[:=][ \t]*)[^\s#;]*", line, re.I)
-            if key:
-                lines[index] = key.group(1) + b"main" + line[key.end():]
-                break
-    if start is None:
-        return
-    if key is None:
-        newline = b"\r\n" if lines[start].endswith(b"\r\n") else b"\n"
-        if not lines[start].endswith(b"\n"):
-            lines[start] += newline
-        lines.insert(start + 1, b"primary_branch: main" + newline)
-    updated = b"".join(lines)
-    if updated != original:
-        replace_config(path, original, updated)
-        print("[update] primary_branch auf main gesetzt. "
-              "Moonraker neu starten, um die Aenderung zu laden.")
+        return "no_moonraker"
+    if path.is_dir():
+        raise SystemExit(f"MOONRAKER_CONF muss eine Datei sein: {path}")
+    try:
+        original = path.read_bytes()
+        updated = moonraker_config(path, original, repo.resolve())
+    except configparser.Error:
+        print(f"[Moonraker] Konfiguration in {path} oder Includes pruefen.", file=sys.stderr)
+        return "manual"
+    except (ValueError, OSError, RuntimeError) as error:
+        print(f"[Moonraker] Keine Aenderung. Bitte pruefen: {error}", file=sys.stderr)
+        return "manual"
+    if updated == original:
+        return "present"
+    if not check:
+        replace_config(path.resolve(strict=True), original, updated)
+        print("[Moonraker] buffer_feeder eingerichtet. Moonraker neu starten, "
+              "danach Updates in Mainsail oder Fluidd ausfuehren.")
+    return "missing"
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--link-macros"]:
         link_macros(*map(Path, sys.argv[2:]))
+    elif sys.argv[1] in ("--moonraker-status", "--moonraker"):
+        check = sys.argv[1] == "--moonraker-status"
+        status = migrate_moonraker(Path(sys.argv[2]), Path(__file__).resolve().parents[1], check)
+        if check:
+            print(status)
     else:
-        source, target, moonraker = map(Path, sys.argv[1:])
+        source, target = map(Path, sys.argv[1:3])
         migrate_lll(source, target)
-        migrate_moonraker(moonraker)
+        if len(sys.argv) == 4:
+            status = migrate_moonraker(Path(sys.argv[3]), source.parent)
+            if status == "present":
+                print("[Moonraker] buffer_feeder bereits eingerichtet (Mainsail/Fluidd).")
+            elif status == "no_moonraker":
+                print("[Moonraker] Keine Konfiguration gefunden:", sys.argv[3])
