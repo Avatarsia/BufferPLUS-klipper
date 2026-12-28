@@ -126,7 +126,7 @@ def test_python_baseline_run_executes_and_restores_settings():
     # Guaranteed restore tail
     assert scripts[-5:] == [
         'BUFFER_SET BUFFER=mellow JAM_ACTION=PAUSE',
-        'BUFFER_SET BUFFER=mellow HALL3_DEMAND_GAIN=1.750',
+        'BUFFER_SET BUFFER=mellow HALL3_DEMAND_GAIN=1.75',
         'BUFFER_SET BUFFER=mellow DEBUG_EVENTS=0 DEBUG_METRICS=1',
         'BUFFER_BENCH_MODE BUFFER=mellow ENABLE=0',
         'RESTORE_GCODE_STATE NAME=buffer_baseline_run',
@@ -151,7 +151,7 @@ def test_python_baseline_run_restores_all_flags_on_mid_run_failure(monkeypatch):
     assert 'G28' not in seen
     assert seen[-5:] == [
         'BUFFER_SET BUFFER=mellow JAM_ACTION=PAUSE',
-        'BUFFER_SET BUFFER=mellow HALL3_DEMAND_GAIN=1.750',
+        'BUFFER_SET BUFFER=mellow HALL3_DEMAND_GAIN=1.75',
         'BUFFER_SET BUFFER=mellow DEBUG_EVENTS=0 DEBUG_METRICS=1',
         'BUFFER_BENCH_MODE BUFFER=mellow ENABLE=0',
         'RESTORE_GCODE_STATE NAME=buffer_baseline_run',
@@ -162,6 +162,7 @@ def test_python_baseline_run_restores_all_flags_on_mid_run_failure(monkeypatch):
 def test_baseline_restores_runout_and_diameter(monkeypatch, failure):
     printer, feeder = _setup_baseline_feeder()
     feeder._print_running = True
+    feeder.hall3_demand_gain = 1.23456
     original = feeder.filament_diameter
     area = feeder.velocity_tracker._cross_section
     gcode = printer.lookup_object('gcode')
@@ -175,6 +176,7 @@ def test_baseline_restores_runout_and_diameter(monkeypatch, failure):
         elif script.startswith(('BUFFER_PREP_BASELINE', 'G1 E')):
             assert not feeder._print_running
             assert feeder.filament_diameter == 2.85
+            assert feeder.hall3_demand_gain == 1.5
             if failure and script.startswith(failure):
                 raise RuntimeError('bench interrupted')
 
@@ -187,6 +189,7 @@ def test_baseline_restores_runout_and_diameter(monkeypatch, failure):
         feeder.cmd_BUFFER_BASELINE_RUN(cmd)
     assert feeder._print_running
     assert feeder.jam_action == 'PAUSE'
+    assert feeder.hall3_demand_gain == 1.23456
     assert feeder.filament_diameter == original
     assert feeder.velocity_tracker._cross_section == area
 

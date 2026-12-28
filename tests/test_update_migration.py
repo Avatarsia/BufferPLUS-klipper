@@ -109,6 +109,31 @@ def test_single_branch_switch_and_future_pull(printer, branch):
     assert p.calls.read_text() == "rollover\nrestart klipper\n" * 2
 
 
+def test_bootstrap_old_script_after_legacy_branch_retirement(printer):
+    p = printer
+    script = p.remote / "update.sh"
+    current = script.read_bytes()
+    script.write_bytes(b"#!/bin/bash\nexit 99\n")
+    p.publish()
+    p.git(p.remote, "switch", LEGACY[0])
+    p.git(p.remote, "merge", "--ff-only", "main")
+    p.clone(LEGACY[0], "--single-branch", "--depth=1")
+    p.git(p.remote, "switch", "main")
+    p.git(p.remote, "branch", "-d", LEGACY[0])
+    script.write_bytes(current)
+    p.publish()
+
+    p.git(p.repo, "fetch", "--no-tags", "--refmap=", "origin",
+          "refs/heads/main:refs/remotes/origin/main")
+    p.git(p.repo, "merge", "--ff-only", "--no-overwrite-ignore",
+          "refs/remotes/origin/main")
+    p.update()
+    assert p.git(p.repo, "branch", "--show-current") == "main"
+    assert p.git(p.repo, "rev-parse", "--abbrev-ref", "@{u}") == "origin/main"
+    p.git(p.repo, "pull", "--ff-only")
+    assert p.calls.read_text() == "rollover\nrestart klipper\n"
+
+
 @pytest.mark.parametrize("edit", [b"", b" "])
 def test_exact_old_blob_migrates_once_after_initial_pull(printer, edit):
     p = printer

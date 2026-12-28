@@ -1,6 +1,6 @@
 #!/bin/bash
-# Nicht-interaktives Update auf origin/main. Beim Wechsel von einer
-# alten Skriptversion einmal im Repo: git pull --ff-only && ./update.sh
+# Nicht-interaktives Update auf origin/main. Fuer alte Skriptversionen
+# auf geloeschten Branches zuerst die Migrationsanleitung in README.md lesen.
 # Eigene lll.cfg behalten, nur bekannte alte Vorlagen und Standard-Makros migrieren.
 #
 # Pfade per Umgebungsvariable ueberschreibbar (Defaults wie install.sh):

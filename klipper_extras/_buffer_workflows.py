@@ -825,7 +825,7 @@ class WorkflowsMixin:
                     stop_interrupted_auto,
                     restore_runout_and_diameter,
                     jam_restore,
-                    restore("BUFFER_SET BUFFER=%s HALL3_DEMAND_GAIN=%.3f" % (self.name, prev_gain)),
+                    restore("BUFFER_SET BUFFER=%s HALL3_DEMAND_GAIN=%r" % (self.name, prev_gain)),
                     restore("BUFFER_SET BUFFER=%s DEBUG_EVENTS=%d DEBUG_METRICS=%d"
                             % ((self.name,) + prev_debug)),
                     restore("BUFFER_BENCH_MODE BUFFER=%s ENABLE=0" % self.name),
