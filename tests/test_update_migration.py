@@ -24,6 +24,7 @@ class Printer:
         self.repo = base / "local clone"
         self.extras = base / "klipper/klippy/extras"
         self.cfg = base / "printer_data/config/lll.cfg"
+        self.macros = self.cfg.with_name("lll_macros.cfg")
         self.moon = self.cfg.with_name("moonraker.conf")
         self.calls = base / "calls"
         commands = base / "bin"
@@ -48,7 +49,8 @@ class Printer:
         self.cfg.parent.mkdir(parents=True)
         self.remote.mkdir()
         self.git(self.remote, "init", "-b", "main")
-        for name in ("update.sh", "tools/migrate_update_config.py", "lll.cfg"):
+        for name in ("update.sh", "install.sh", "tools/migrate_update_config.py",
+                     "lll.cfg", "lll_macros.cfg"):
             (self.remote / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(ROOT / name, self.remote / name)
         (self.remote / "update.sh").chmod(0o755)
@@ -79,6 +81,18 @@ class Printer:
         assert (result.returncode == 0) == success, result.stdout + result.stderr
         return result
 
+    def install(self, success=True):
+        (self.extras / "motion_queuing.py").write_text(
+            "def allocate_trapq(): pass\ndef lookup_trapq_append(): pass\n"
+            "def check_step_generation_scan_windows(): pass\n"
+            "def note_mcu_movequeue_activity(): pass\n"
+            "def register_flush_callback(can_add_trapq=True): pass\n")
+        result = subprocess.run(
+            ["bash", "./install.sh"], input="y\n", cwd=self.repo, env=self.env,
+            text=True, capture_output=True, timeout=20)
+        assert (result.returncode == 0) == success, result.stdout + result.stderr
+        return result
+
 
 @pytest.fixture
 def printer(tmp_path):
@@ -95,6 +109,7 @@ def test_single_branch_switch_and_future_pull(printer, branch):
     assert p.git(p.repo, "rev-parse", "--abbrev-ref", "@{u}") == "origin/main"
     assert p.git(p.repo, "rev-parse", branch) == old
     assert p.cfg.read_bytes() == (p.repo / "lll.cfg").read_bytes()
+    assert p.macros.is_symlink() and p.macros.samefile(p.repo / "lll_macros.cfg")
     assert not p.moon.exists()
     # Simulate retirement of the bridge in the temporary upstream only.
     p.git(p.remote, "branch", "-d", branch)
@@ -189,7 +204,7 @@ def test_custom_pins_and_other_moonraker_sections_unchanged(printer, symlink):
 def test_upgrade_only_known_macro_bodies(printer, newline):
     p = printer
     p.clone(LEGACY[1])
-    profile = (p.repo / "lll.cfg").read_bytes().replace(b"\r\n", b"\n")
+    profile = legacy_profile(p)
     profile = profile.replace(b"LLL_PLUS:PC13", b"mine:PD1").replace(
         b"variable_default_temp: 250", b"variable_default_temp: 226")
     profile = profile.replace(b"\n", newline)
@@ -206,6 +221,125 @@ def test_upgrade_only_known_macro_bodies(printer, newline):
     p.cfg.write_bytes(custom)
     p.update()
     assert p.cfg.read_bytes() == custom.replace(b" FILAMENT_DIAMETER=", b" DEFAULT_FILAMENT_DIAMETER=")
+    assert not p.macros.exists()
+
+
+def legacy_profile(p):
+    profile = (p.repo / "lll.cfg").read_bytes().replace(b"\r\n", b"\n")
+    macros = (p.repo / "lll_macros.cfg").read_bytes().replace(b"\r\n", b"\n")
+    return profile.replace(b"[include lll_macros.cfg]\n", macros)
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_split_preserves_hardware_and_tracks_new_macros(printer, newline):
+    p = printer
+    p.clone()
+    original = legacy_profile(p).replace(b"LLL_PLUS:PC13", b"mine:PD1").replace(
+        b"feed_speed: 32", b"load_fast_distance: 723\nfeed_speed: 26").replace(b"\n", newline)
+    p.cfg.write_bytes(original)
+    p.update()
+    expected = original.split(b"[gcode_macro ")[0] + b"[include lll_macros.cfg]" + newline
+    assert p.cfg.read_bytes() == expected
+    new = (p.remote / "lll_macros.cfg").read_bytes() + b"# next release\n"
+    (p.remote / "lll_macros.cfg").write_bytes(new)
+    p.publish()
+    p.update()
+    assert p.macros.read_bytes() == new
+    assert p.cfg.read_bytes() == expected
+    backup, = p.cfg.parent.glob("*.bak.*")
+    assert backup.read_bytes() == original
+
+
+@pytest.mark.parametrize("action", ["update", "install"])
+@pytest.mark.parametrize("kind", ["file", "link", "broken"])
+def test_macro_conflict_preserves_local_files_and_services(printer, action, kind):
+    p = printer
+    p.clone()
+    if kind != "file":
+        p.macros.symlink_to("user.cfg")
+    if kind != "broken":
+        p.macros.write_text("custom")
+    getattr(p, action)(success=False)
+    assert not p.cfg.exists() and not p.calls.exists()
+    assert p.macros.is_symlink() == (kind != "file")
+    if kind != "broken":
+        assert p.macros.read_text() == "custom"
+
+
+def test_macro_conflict_aborts_before_modifying_existing_profile(printer):
+    p = printer
+    p.clone()
+    original = legacy_profile(p).replace(b"LLL_PLUS:PC13", b"mine:PD1")
+    p.cfg.write_bytes(original)
+    p.macros.write_text("custom")
+    p.update(success=False)
+    assert p.cfg.read_bytes() == original and p.macros.read_text() == "custom"
+    assert not list(p.cfg.parent.glob("*.bak.*")) and not p.calls.exists()
+
+
+def test_custom_section_after_macros_stays_inline(printer):
+    p = printer
+    p.clone()
+    original = legacy_profile(p) + b"\n[include local.cfg]\n"
+    p.cfg.write_bytes(original)
+    p.update()
+    assert p.cfg.read_bytes() == original
+    assert not p.macros.exists()
+
+
+def test_legacy_config_symlink_keeps_working(printer):
+    p = printer
+    p.clone()
+    p.cfg.symlink_to(p.repo / "lll.cfg")
+    p.update()
+    assert p.cfg.is_symlink() and p.cfg.samefile(p.repo / "lll.cfg")
+    assert p.macros.samefile(p.repo / "lll_macros.cfg")
+
+
+def test_legacy_symlink_survives_upgrade_even_when_extension_conflicts(printer):
+    p = printer
+    new_script = (p.remote / "update.sh").read_bytes()
+    new_cfg = (p.remote / "lll.cfg").read_bytes()
+    new_macros = (p.remote / "lll_macros.cfg").read_bytes()
+    # Model the previous updater's fast-forward and re-exec into the new one.
+    (p.remote / "update.sh").write_text(
+        "#!/bin/bash\nset -eu\ngit pull --ff-only\nexec bash ./update.sh\n")
+    (p.remote / "lll.cfg").write_bytes(new_cfg.split(b"[include lll_macros.cfg]")[0] + new_macros)
+    (p.remote / "lll_macros.cfg").unlink()
+    p.publish()
+    p.clone()
+    p.cfg.symlink_to(p.repo / "lll.cfg")
+    assert b"[gcode_macro " in p.cfg.read_bytes()
+    (p.remote / "update.sh").write_bytes(new_script)
+    (p.remote / "lll.cfg").write_bytes(new_cfg)
+    (p.remote / "lll_macros.cfg").write_bytes(new_macros)
+    p.publish()
+    (p.extras / "buffer_feeder.py").write_text("foreign")
+    result = p.update(success=False)
+    assert "Fremde Datei" in result.stderr
+    assert p.cfg.is_symlink() and p.cfg.read_bytes() == new_cfg
+    assert p.macros.samefile(p.repo / "lll_macros.cfg")
+    assert not p.calls.exists()
+
+
+def test_install_and_repair_macro_include(printer):
+    p = printer
+    p.clone()
+    config = p.cfg.with_name("printer.cfg")
+    config.write_text("[pause_resume]\n[respond]\n")
+    p.install()
+    assert p.macros.samefile(p.repo / "lll_macros.cfg")
+    p.macros.unlink()
+    custom = p.cfg.read_bytes().replace(b"feed_speed: 32", b"feed_speed: 26")
+    p.cfg.write_bytes(custom)
+    p.install()
+    assert p.macros.samefile(p.repo / "lll_macros.cfg")
+    p.macros.unlink()
+    p.update()
+    assert p.macros.samefile(p.repo / "lll_macros.cfg")
+    assert p.cfg.read_bytes() == custom
+    assert config.read_text().count("[include lll.cfg]") == 1
+    assert "lll_macros.cfg" not in config.read_text()
 
 
 def test_moonraker_override_and_missing_option(printer):

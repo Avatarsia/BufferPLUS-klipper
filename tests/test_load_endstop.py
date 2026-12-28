@@ -295,7 +295,7 @@ def test_sensor_trigger_survives_bounce(monkeypatch):
 def load_macro_commands(feeder):
     jinja2 = pytest.importorskip('jinja2')
     config = configparser.RawConfigParser()
-    config.read(Path(__file__).resolve().parents[1] / 'lll.cfg', encoding='utf-8')
+    config.read(Path(__file__).resolve().parents[1] / 'lll_macros.cfg', encoding='utf-8')
     source = config['gcode_macro LOAD_FILAMENT']['gcode']
     env = jinja2.Environment(variable_start_string='{', variable_end_string='}',
                              undefined=jinja2.StrictUndefined)

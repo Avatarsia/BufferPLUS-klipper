@@ -287,6 +287,9 @@ def test_minimal_lll_cfg_effective_config_and_wrapper_macros():
     jinja2 = pytest.importorskip('jinja2')
     cfg = configparser.RawConfigParser()
     cfg.read(REPO_ROOT / 'lll.cfg', encoding='utf-8')
+    assert cfg.has_section('include lll_macros.cfg')
+    assert not any(name.startswith('gcode_macro ') for name in cfg.sections())
+    cfg.read(REPO_ROOT / 'lll_macros.cfg', encoding='utf-8')
     section = dict(cfg['buffer_feeder mellow'])
 
     hardware_keys = {
@@ -348,7 +351,7 @@ def test_minimal_lll_cfg_effective_config_and_wrapper_macros():
     }
     for name in macro_names:
         sec = 'gcode_macro ' + name
-        assert sec in cfg, f'missing {sec} in lll.cfg'
+        assert sec in cfg, f'missing {sec} in lll_macros.cfg'
         rendered = env.from_string(cfg[sec]['gcode']).render(
             printer=printer_ctx, params={'BUFFER': 'second'}, rawparams='EXTRA=1')
         assert 'BUFFER=second' in rendered

@@ -41,7 +41,7 @@ Die Datei `lll.cfg` ist die mitgelieferte Beispiel- und Arbeitskonfiguration. De
 - [Bedienung, Taster, Makros und G-Code-Befehle](#bedienung-taster-makros-und-g-code-befehle)
   - [Normale Bedienung](#normale-bedienung)
   - [Hardware-Taster (Buttons)](#hardware-taster-buttons)
-  - [Mitgelieferte Makros in lll.cfg](#mitgelieferte-makros-in-lllcfg)
+  - [Mitgelieferte Makros in lll_macros.cfg](#mitgelieferte-makros-in-lll_macroscfg)
   - [G-Code-Befehle des Plugins](#g-code-befehle-des-plugins)
   - [Laufzeit-Tuning mit BUFFER_SET](#laufzeit-tuning-mit-buffer_set)
 - [Diagnose, Status und Logs](#diagnose-status-und-logs)
@@ -144,6 +144,7 @@ Wähle den Pfad, der zu deinem aktuellen Stand passt. Führe Installation, Updat
    Der Installer prüft zunächst Klippers `motion_queuing`-Kompatibilität und richtet nach Auswahl (einzeln oder alle fehlenden Schritte auf einmal) idempotent ein:
    - Symlinks für `buffer_feeder.py` und die privaten Sub-Module nach `~/klipper/klippy/extras/`
    - Kopie von `lll.cfg` nach `~/printer_data/config/lll.cfg` (editierbar in Mainsail/Fluidd)
+   - Symlink von `~/printer_data/config/lll_macros.cfg` auf die Makrodatei im Repository
    - `[include lll.cfg]` in `~/printer_data/config/printer.cfg` (sicher **vor** einem vorhandenen `SAVE_CONFIG`-Block)
    - optional `[update_manager buffer_feeder]` in `~/printer_data/config/moonraker.conf`
    - optionalen Klipper-Neustart (`sudo systemctl restart klipper`)
@@ -173,7 +174,13 @@ cd ~/BufferPLUS-klipper
 ./update.sh
 ```
 
+**Starte das Update im Leerlauf.** Für BufferPLUS genügt in `printer.cfg` weiterhin `[include lll.cfg]`. Die neue `lll.cfg` lädt die Makros einmal über `[include lll_macros.cfg]`. Pins, Förderwege und Diagnose stellst du in deiner lokalen `lll.cfg` ein. Änderungen an der verlinkten Makrodatei verändern den Git-Klon und blockieren das nächste Update.
+
 `./update.sh` prüft auf ein sauberes Arbeitsverzeichnis, holt `origin/main` per Fast-Forward, startet sich bei einer Änderung an `update.sh` selbst neu, migriert bekannte alte Config-Vorlagen/Standard-Makros sowie den Moonraker-Eintrag (mit Backups), aktualisiert alle Extension-Symlinks, rollt `klippy.log` über Moonraker (abschaltbar) und startet Klipper neu.
+
+**Einmalige Umstellung mit Moonraker**
+
+Führe für die Aufteilung zuerst `./update.sh` aus. Ein reines Git-Update über Moonraker richtet die Verknüpfung im Config-Ordner nicht ein. Zeigt deine bisherige `lll.cfg` per Symlink ins Repository und meldet Klipper eine fehlende `lll_macros.cfg`, führe ebenfalls `./update.sh` aus. Danach kann Moonraker die verlinkten Makros mit dem Repository aktualisieren.
 
 ### Option 3: Altinstallationen und Migration von früheren Branches
 
@@ -230,9 +237,10 @@ Ab sofort reicht für alle weiteren Updates einfach `./update.sh`.
 - lokale Commits auf dem aktuellen Branch oder auf lokalem `main`, die nicht in `origin/main` enthalten sind
 - nicht erreichbarer Remote `origin`
 - eine fremde Datei oder ein fremder Symlink unter einem der Modulnamen in `~/klipper/klippy/extras/`
+- eine fremde Datei oder ein fremder Symlink unter `lll_macros.cfg`, wenn die Verknüpfung benötigt wird
+- ein Fehler beim Prüfen oder Sichern von `lll.cfg` oder `moonraker.conf`
 
 **Prüfe nach einem Abbruch den erreichten Stand.** Git kann bereits auf `main` stehen. Die Config-Dateien werden einzeln aktualisiert. Scheitert die Änderung an `moonraker.conf`, kann `lll.cfg` schon aktualisiert sein. Vergleiche die Dateien mit ihren `*.bak.*`-Sicherungen, behebe die Ursache und starte `./update.sh` erneut.
-- ein Fehler beim Prüfen oder Sichern von `lll.cfg` oder `moonraker.conf`
 
 **Wichtig:** Verwende bei einem solchen Abbruch **keine destruktiven Git-Befehle** (kein `git reset --hard`, kein `git clean`, kein gewaltsames Überschreiben). Prüfe stattdessen in Ruhe mit `git status -sb`, `git diff` und `git log --oneline -n 5`, was lokal geändert wurde, sichere deine `~/printer_data/config/lll.cfg` sowie eventuelle eigene Dateien, und klone das Repository bei Bedarf sauber neu auf `main` (Option 1), um deine gesicherten Pins und Kalibrierwerte zu übernehmen.
 
@@ -279,7 +287,8 @@ ENABLE_SPARSE_CHECKOUT=1 ./update.sh
   - Benutzer-INI-Dateien werden **niemals** durch einen INI-Parser neu serialisiert; Kommentare, Formatierung, Pins und Kalibrierwerte bleiben exakt erhalten.
   - Fehlt `~/printer_data/config/lll.cfg`, wird die aktuelle Vorlage kopiert.
   - Entspricht `lll.cfg` exakt einer bekannten unveränderten älteren Repo-Vorlage (und ist kein Symlink), legt das Skript ein Backup (`lll.cfg.bak.*`) im selben Ordner an und ersetzt sie atomar durch die aktuelle Vorlage.
-  - Wurde `lll.cfg` angepasst (z. B. eigene Serial-ID, Pins oder Kalibrierung), bleibt sie erhalten. Nur falls die eingerückten `gcode:`-Bodies von `LOAD_FILAMENT` oder `BUFFER_BASELINE_RUN` exakt einem bekannten alten Standard entsprechen **und** alle erforderlichen `variable_*`-Einträge vorhanden sind, aktualisiert das Skript diese Standard-Makro-Bodies (nach Backup `lll.cfg.bak.*`) und behält deine Variablenwerte bei. Selbst geänderte Makros werden nicht angerührt; ein Hinweis auf `stderr` erinnert an den manuellen Abgleich mit der Vorlage.
+  - Bei eigenen Hardwarewerten und einem unveränderten Standard-Makroblock am Dateiende sichert das Skript `lll.cfg` und ersetzt nur diesen Block durch `[include lll_macros.cfg]`. Deine Einstellungen bleiben erhalten. Künftige Updates liefern die Makros über den Symlink und stellen ihn bei Bedarf wieder her.
+  - Bei eigenen Makros, geänderten Makrovariablen oder zusätzlichen Abschnitten am Dateiende bleiben die Makros in `lll.cfg`. Das Skript kann nach einem Backup weiterhin bekannte unveränderte `gcode:`-Blöcke von `LOAD_FILAMENT` und `BUFFER_BASELINE_RUN` erneuern, sofern alle benötigten `variable_*`-Einträge vorhanden sind. Eigener Code und Variablenwerte bleiben erhalten. Vergleiche deine Makros vor einer manuellen Umstellung mit `lll_macros.cfg`.
   - In `moonraker.conf` wird (nach Backup `moonraker.conf.bak.*`) innerhalb von `[update_manager buffer_feeder]` nur `primary_branch` auf `main` gesetzt bzw. ergänzt. Andere `[update_manager ...]`-Blöcke bleiben unverändert.
 
 ### Moonraker-Integration und Log-Rollover
@@ -441,7 +450,7 @@ extruder: extruder1
 
 - Beide Extruder müssen in Klipper konfiguriert sein; unbekannte oder ungeeignete Objekte werden beim Connect abgelehnt.
 - Jeder Buffer braucht eigene Pins und eine eigene TMC-Section (z. B. `[tmc2208 buffer_feeder mellow2]`); separate Boards erhalten eigene `[mcu ...]`-Namen und Serial-Adressen.
-- Nur die Hardware-Sections vervielfachen, **nicht** die Makros aus `lll.cfg` (diese nur einmal definieren).
+- Vervielfache nur die Hardware-Abschnitte. `[include lll_macros.cfg]` steht für alle Buffer gemeinsam nur einmal in `lll.cfg`.
 - `AUTO`-Demand, Temperaturprüfung, `CLOG`-Erkennung und Runout-Nachlauf beziehen sich auf den jeweils zugeordneten Extruder; Druckstatus, Druckende und `PAUSE` gelten druckerweit.
 
 ```gcode
@@ -502,7 +511,7 @@ Die beiden Taster am Buffer (`feed_button_pin` = `PB12`, `retract_button_pin` = 
 - Taster werden ignoriert in `JAM`, `LOAD_PHASE_1`, `LOAD_PHASE_3`, `UNLOAD_PHASE_3`, `INITIAL_GRIP`, bei aktivem `SYNC` oder `HALT`.
 - Bei `HALL1 OVERFLOW` ist der **Feed-Taster** gesperrt; der **Retract-Taster bleibt erlaubt**, damit du die Überfüllung direkt am Gerät lösen kannst.
 
-### Mitgelieferte Makros in `lll.cfg`
+### Mitgelieferte Makros in `lll_macros.cfg`
 
 | Makro | Interner Aufruf & wichtige Parameter |
 |---|---|
@@ -802,7 +811,7 @@ Abgedeckt werden u. a. Zustandsmaschine, HALL1/2/3- und Entrance-Logik, Taster-G
 | Werkzeug | Umgebung | Zweck |
 |---|---|---|
 | `tools/buffer_baseline_suite.py` | Host (Python-Stdlib) | Erzeugt Multi-Case-Baseline-G-Code-Suites (`generate`) und wertet `klippy.log` in CSV/JSON aus (`analyze`). |
-| `tools/migrate_update_config.py` | Drucker-Host (Python 3) | Wird von `update.sh` aufgerufen; migriert bekannte alte `lll.cfg`-Vorlagen, unveränderte Standard-Makro-Bodies (`LOAD_FILAMENT`, `BUFFER_BASELINE_RUN`) und `moonraker.conf` mit Backups. |
+| `tools/migrate_update_config.py` | Drucker-Host (Python 3) | Verlinkt `lll_macros.cfg` bei Installation und Update. Migriert beim Update bekannte Vorlagen, Standardmakros und `moonraker.conf` mit Backups. |
 | `tools/run_timing_regressions.py` | Linux + GCC + `cffi`/`pytest` + sauberer Klipper-Checkout | Führt `pytest` sowie `verify_disable_stepgen.py` und `verify_global_disable_stepgen.py` gegen Klippers echte C-Bibliotheken (`trapq`/`itersolve`/`steppersync`) aus (`--klipper-path`, gepinntes Baseline-Commit; optional `--check-unguarded`). |
 | `tools/verify_disable_stepgen.py` / `tools/verify_global_disable_stepgen.py` | Linux + Klipper-C | Komponententests gegen verzögerte Step-Generierung und globales Motor-Disable (`M18`/`M84`). |
 | `tools/verify_headless_workflows.py` | Linux + gebauter Klipper-Linux-Process-Checkout | Headless-Klippy-Regression mit zwei File-Output-MCUs, echten Makros, Reactor, Motion-Queues und C-`stepcompress`. |

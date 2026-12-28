@@ -419,6 +419,25 @@ case "${S_CFG}" in
         ;;
 esac
 
+# Link before installing the include. A retained inline config needs no link.
+case " ${ACTIONS} " in
+    *" cfg_"*) NEED_MACROS=install ;;
+    *)
+        NEED_MACROS=none
+        if [ -f "${CFG_TARGET}" ] && grep -Eq '^[[:blank:]]*\[include[[:blank:]]+lll_macros\.cfg\]' "${CFG_TARGET}"; then
+            NEED_MACROS=repair
+        fi
+        ;;
+esac
+if [ "${NEED_MACROS}" != none ]; then
+    MACRO_LINK="${PRINTER_CFG_DIR}/lll_macros.cfg"
+    if [ ! -L "${MACRO_LINK}" ] || [ ! "${MACRO_LINK}" -ef "${REPO_DIR}/lll_macros.cfg" ]; then
+        if [ "${NEED_MACROS}" = install ] || want missing "Makro-Symlink ${MACRO_LINK} einrichten"; then
+            ACTIONS="macros ${ACTIONS}"
+        fi
+    fi
+fi
+
 # 3) printer.cfg-Include
 if [ -f "${PRINTER_CFG}" ] && want "${S_INC}" "[include lll.cfg] in printer.cfg am Ende ergänzen"; then
     ACTIONS="${ACTIONS} inc"
@@ -458,6 +477,9 @@ hr
 
 for ACT in $ACTIONS; do
     case "$ACT" in
+        macros)
+            python3 "${REPO_DIR}/tools/migrate_update_config.py" --link-macros "${CFG_SOURCE}" "${CFG_TARGET}"
+            ;;
         ext)
             if [ -e "${EXT_TARGET}" ] && [ ! -L "${EXT_TARGET}" ]; then
                 warn "${EXT_TARGET} ist eine normale Datei. Ich mache ein Backup: ${EXT_TARGET}.bak"
@@ -582,6 +604,7 @@ hr
 say "Was gemacht wurde:"
 for ACT in $ACTIONS; do
     case "$ACT" in
+        macros)                  say "  - Makro-Symlink ${MACRO_LINK} -> ${REPO_DIR}/lll_macros.cfg" ;;
         ext)                     say "  - Extension-Symlink ${EXT_TARGET} → ${EXT_SOURCE}" ;;
         cfg_copy)                say "  - Config kopiert: ${CFG_SOURCE} → ${CFG_TARGET}" ;;
         cfg_replace_link)        say "  - Config-Symlink ersetzt durch Kopie: ${CFG_TARGET} (alte Datei in ${CFG_TARGET}.bak.*)" ;;

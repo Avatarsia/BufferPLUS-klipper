@@ -69,7 +69,7 @@ class MacroRunner:
         self.commands = []
         self.fail_move = None
         config = configparser.RawConfigParser()
-        config.read(Path(__file__).resolve().parents[1] / 'lll.cfg', encoding='utf-8')
+        config.read(Path(__file__).resolve().parents[1] / 'lll_macros.cfg', encoding='utf-8')
         self.macros = {name: config['gcode_macro ' + name]['gcode']
                        for name in ('_SAVE_E_MODE', '_RESTORE_E_MODE')}
         self.gcode.run_script_from_command = self.run

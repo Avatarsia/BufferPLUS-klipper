@@ -232,7 +232,8 @@ def main():
     dictionary = src / 'out/klipper.dict'
     print('dictionary sha256', hashlib.sha256(dictionary.read_bytes()).hexdigest())
     digest = hashlib.sha256()
-    for path in sorted((repo / 'klipper_extras').glob('*buffer*.py')) + [repo / 'lll.cfg']:
+    configs = [repo / 'lll.cfg', repo / 'lll_macros.cfg']
+    for path in sorted((repo / 'klipper_extras').glob('*buffer*.py')) + configs:
         digest.update(path.name.encode() + b'\0' + path.read_bytes())
     print('plugin and config sha256', digest.hexdigest())
     with tempfile.TemporaryDirectory() as tmp:
@@ -249,12 +250,16 @@ def main():
             16 * (ord(m[1]) - ord('A')) + int(m[2])), cfg)
         cfg = re.sub(r'(?m)^grip_duration: .*$', 'grip_duration: 0.3', cfg)
         cfg += 'grip_follow_distance: 150\nload_fast_distance: 300\nmax_move_chunk_mm: 6\n'
-        cfg += template[template.index('[gcode_macro '):]
-        (root / 'printer.cfg').write_text(BASE + cfg)
+        cfg += template[template.index('[include lll_macros.cfg]'):]
+        (root / 'lll_macros.cfg').symlink_to(repo / 'lll_macros.cfg')
+        (root / 'lll.cfg').write_text(cfg)
+        (root / 'printer.cfg').write_text(BASE + '[include lll.cfg]\n')
         # Park-fill is intentionally skipped if a feed is still in flight
-        # at print end. Give the last AUTO chunk time to drain.
+        # at print end. Give the last AUTO chunk time to drain. End the SD
+        # file with queued dwell time so print_stats reaches "complete"
+        # before idle_timeout:ready. A trailing M400 can reverse that order.
         (root / 'sample.gcode').write_text('M83\n' + 'G1 E3 F900\n' * 30
-                                           + 'G4 P5000\nM400\n')
+                                           + 'G4 P5000\n')
         (root / 'input').write_text('TEST_BUFFER BUFFER=mellow\n')
         proc = subprocess.run([
             sys.executable, '-B', 'klippy/klippy.py', 'printer.cfg', '-i', 'input',

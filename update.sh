@@ -1,7 +1,7 @@
 #!/bin/bash
 # Nicht-interaktives Update auf origin/main. Fuer alte Skriptversionen
 # auf geloeschten Branches zuerst die Migrationsanleitung in README.md lesen.
-# Eigene lll.cfg behalten, nur bekannte alte Vorlagen und Standard-Makros migrieren.
+# Eigene Hardwarewerte behalten, bekannte Standard-Makros per Include verlinken.
 #
 # Pfade per Umgebungsvariable ueberschreibbar (Defaults wie install.sh):
 #   KLIPPER_DIR       (default: ~/klipper)
@@ -133,6 +133,12 @@ moonraker_rollover_klippy_log() {
     esac
 }
 
+# A legacy symlink follows the Git checkout immediately. On re-exec the
+# include is already live, even if a later check or a second fetch fails.
+if [ -L "${CFG_TARGET}" ] && [ "${CFG_TARGET}" -ef "${CFG_SOURCE}" ]; then
+    python3 "${REPO_DIR}/tools/migrate_update_config.py" --link-macros "${CFG_SOURCE}" "${CFG_TARGET}"
+fi
+
 # ---------- Sanity ----------
 [ -d "${KLIPPER_DIR}/klippy/extras" ] || {
     echo "[update] FEHLER: ${KLIPPER_DIR}/klippy/extras nicht gefunden — KLIPPER_DIR setzen" >&2
@@ -175,6 +181,7 @@ fi
 
 # ---------- 1) Konfiguration nach erfolgreichem Git-Update ----------
 [ -f "${EXT_SOURCE}" ] || fail "${EXT_SOURCE} nicht gefunden"
+[ -f "${REPO_DIR}/lll_macros.cfg" ] || fail "lll_macros.cfg nicht gefunden"
 collect_ext_sub_modules
 for sub in buffer_feeder.py "${EXT_SUB_MODULES[@]}"; do
     dst="${EXT_TARGET_DIR}/${sub}"

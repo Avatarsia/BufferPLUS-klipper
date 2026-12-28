@@ -15,7 +15,19 @@ OLD_TEMPLATES = {
     "49b6e35f383aa8db4fafa51346b3c9f2fdaac16b",  # cleanup, main, pr60-watchdog
     "56bd6f124bae9711f98608a8b2564a78160546a5",  # reduce-codebase-50pct
     "8d8f4aba507c1dd662615837e5531dd88fc2f75b",  # auto-chunk-throughput
+    "68467cee8f20e97d4d3ac578bab5f5c648906779",  # main before the split
 }
+
+# The complete suffix starting at _SAVE_E_MODE (LF), including variables,
+# comments and any delayed_gcode. Never discard unknown trailing content.
+STOCK_MACROS = {
+    "abc4bd79067a233a7e80449220d499b75155ba61db292f66a988bcca86ecad12",  # long
+    "40f59db2a0bce357610a57b2d8f8831dba87310b5310ae80b3fbc0f202b62dd8",  # long, patched
+    "72df8d14b88eb1c4d8b7e7d5804e0b01c210ec6433ff22918093858725597979",  # reduced
+    "f800ab6c67c2eab1e1d01ba814235de85bb3ffc05ee000cba5a2b5ab34105162",  # main
+}
+MACRO_INCLUDE = b"[include lll_macros.cfg]"
+HAS_INCLUDE = re.compile(rb"^[ \t]*\[include[ \t]+lll_macros\.cfg\]", re.M)
 
 
 def replace_config(path, original, data):
@@ -72,30 +84,60 @@ def migrate_wrappers(data, template):
     return data
 
 
+def link_macros(source, target):
+    macros = source.with_name("lll_macros.cfg").resolve()
+    if not macros.is_file():
+        raise SystemExit(f"Makrovorlage nicht gefunden: {macros}")
+    link = target.with_name("lll_macros.cfg")
+    if link.is_symlink() and link.exists() and link.samefile(macros):
+        return
+    if link.exists() or link.is_symlink():
+        raise SystemExit(f"Fremde Datei oder Verknuepfung: {link}")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(macros)
+    print("[config] Makros:", link, "->", macros)
+
+
+def split_profile(original, source):
+    blob = subprocess.check_output(
+        ["git", "hash-object", "--stdin"], input=original
+    ).decode().strip()
+    if blob in OLD_TEMPLATES:
+        return source.read_bytes()
+    start = re.search(rb"^\[gcode_macro _SAVE_E_MODE\]\r?$", original, re.M)
+    if start:
+        suffix = original[start.start():].replace(b"\r\n", b"\n")
+        if hashlib.sha256(suffix).hexdigest() in STOCK_MACROS:
+            newline = b"\r\n" if start[0].endswith(b"\r") else b"\n"
+            return original[:start.start()] + MACRO_INCLUDE + newline
+    print("[update] Eigene lll.cfg beibehalten. Individuelle Macro-Config "
+          "mit lll_macros.cfg abgleichen, eigene Pins beibehalten.", file=sys.stderr)
+    return migrate_wrappers(original, source.with_name("lll_macros.cfg").read_bytes())
+
+
 def migrate_lll(source, target):
-    template = source.read_bytes()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.exists() and not target.is_symlink():
-        with target.open("xb") as new:
-            new.write(template)
+    original = target.read_bytes() if target.exists() or target.is_symlink() else None
+    if original is None:
+        updated = source.read_bytes()
+    elif HAS_INCLUDE.search(original):
+        updated = original
+    elif target.is_symlink():
+        print("[update] Externe Macro-Config unveraendert:", target, file=sys.stderr)
+        return
     else:
-        original = target.read_bytes()
-        if original == template:
-            return
-        blob = subprocess.check_output(
-            ["git", "hash-object", "--stdin"], input=original
-        ).decode().strip()
-        if target.is_symlink() or blob not in OLD_TEMPLATES:
-            updated = original if target.is_symlink() else migrate_wrappers(original, template)
-            if updated != original:
-                replace_config(target, original, updated)
-                print("[update] Unveraenderte Standard-Makros aktualisiert.")
-            print("[update] Eigene lll.cfg beibehalten. "
-                  "Individuelle Macro-Config mit der neuen Vorlage abgleichen, "
-                  "eigene Pins beibehalten:", source, file=sys.stderr)
-            return
-        replace_config(target, original, template)
-    print("[update] Neue lll.cfg installiert:", target)
+        updated = split_profile(original, source)
+
+    # Never publish an include before its target exists, even after a retry.
+    if HAS_INCLUDE.search(updated):
+        link_macros(source, target)
+    if updated == original:
+        return
+    if original is None:
+        with target.open("xb") as new:
+            new.write(updated)
+    else:
+        replace_config(target, original, updated)
+    print("[update] lll.cfg aktualisiert:", target)
 
 
 def migrate_moonraker(path):
@@ -132,6 +174,9 @@ def migrate_moonraker(path):
 
 
 if __name__ == "__main__":
-    source, target, moonraker = map(Path, sys.argv[1:])
-    migrate_lll(source, target)
-    migrate_moonraker(moonraker)
+    if sys.argv[1:2] == ["--link-macros"]:
+        link_macros(*map(Path, sys.argv[2:]))
+    else:
+        source, target, moonraker = map(Path, sys.argv[1:])
+        migrate_lll(source, target)
+        migrate_moonraker(moonraker)
