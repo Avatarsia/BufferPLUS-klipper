@@ -2,103 +2,98 @@
 
 > **Language / Sprache:** [Deutsch (README.md)](README.md) | English
 
-This extension integrates the Mellow LLL Plus Filament Buffer as a Klipper
-plugin.
+This extension integrates the Mellow LLL Plus Filament Buffer as a Klipper plugin.
 
-**Quick overview for beginners -- what it IS, and what it is NOT:**
+**Quick overview for beginners — what it IS, and what it is NOT:**
 
-- **What this plugin IS:** An **active motorized filament feeder** (buffer
-  feeder). While printing, it watches how much filament your extruder uses and
-  gently pushes filament forward from the buffer so your toolhead extruder does
-  not have to pull hard against the spool or long Bowden tubes. Because it runs
-  on its own motion track (its own motion queue / trapq), your printhead
-  **does not** have to pause while the buffer feeds.
-- **What this plugin is NOT:** It is **not an automatic multi-color / MMU
-  changer** like **Happy Hare** or **BoxTurtle (AFC)**.
+- **What this plugin IS:** An **active motorized filament feeder** (buffer feeder). While printing, it tracks how much filament your extruder consumes and pushes filament forward from the buffer so your toolhead extruder does not have to pull hard against the spool or long Bowden tubes. Because the buffer runs on its own motion track (its own motion queue / trapq), your printhead **does not** have to pause while the buffer feeds.
+- **What this plugin is NOT:** It is **not an automatic multi-color / MMU changer** like **Happy Hare** or **BoxTurtle (AFC)**.
 
 The short version:
 
-- During normal printing, the buffer feeds automatically in parallel without
-  stopping your toolhead.
-- During explicit filament loading and unloading (`LOAD_FILAMENT` /
-  `UNLOAD_FILAMENT`), the buffer intentionally syncs to the extruder. In those
-  special commands, brief visible pauses of the toolhead are expected and
-  normal.
+- During normal printing (`AUTO`), the buffer feeds in parallel on its own motion queue without stalling the toolhead.
+- During explicit filament loading and unloading (`LOAD_FILAMENT` / `UNLOAD_FILAMENT`), the buffer intentionally syncs to the extruder (`SYNC`). Brief visible pauses of the toolhead during those special workflows are expected and normal.
 
-`lll.cfg` is the included example and default configuration file. The Python
-code also has built-in fallback defaults, but for daily use `lll.cfg` is the
-relevant user configuration.
+`lll.cfg` is the included example and working configuration file. The Python code also defines internal fallback defaults, but for everyday use `lll.cfg` is the primary user configuration.
 
 ---
 
 ## Contents
 
-- [What the Plugin Does](#what-the-plugin-does)
-- [What Changed Compared to Older Versions](#what-changed-compared-to-older-versions)
+- [How It Works](#how-it-works)
 - [Requirements](#requirements)
-- [Installation](#installation)
-  - [Multiple Buffers (Multi-Buffer): Which Setup Works How?](#multiple-buffers-multi-buffer-which-setup-works-how)
-- [Key Configuration](#key-configuration)
-- [Normal Operation](#normal-operation)
-- [Important GCode Commands](#important-gcode-commands)
-- [Status and Logs](#status-and-logs)
-- [Troubleshooting](#troubleshooting)
-  - [Plugin Fails to Start Because of `motion_queuing`](#plugin-fails-to-start-because-of-motion_queuing)
-- [Technical Appendix](#technical-appendix)
+- [Getting Started: Installation, Updates, and Migration](#getting-started-installation-updates-and-migration)
+  - [Option 1: Fresh Installation on main](#option-1-fresh-installation-on-main)
+  - [Option 2: Existing Installation Already on main](#option-2-existing-installation-already-on-main)
+  - [Option 3: Legacy Installations and Migration from Older Branches](#option-3-legacy-installations-and-migration-from-older-branches)
+- [Paths, Symlinks, Config Backups, and Moonraker](#paths-symlinks-config-backups-and-moonraker)
+  - [Default Paths and Environment Variables](#default-paths-and-environment-variables)
+  - [Symlinks in klippy/extras](#symlinks-in-klippyextras)
+  - [Config Backups and Automatic Migration](#config-backups-and-automatic-migration)
+  - [Moonraker Integration and Log Rollover](#moonraker-integration-and-log-rollover)
+- [Configuration](#configuration)
+  - [Initial Setup Values](#initial-setup-values)
+  - [Pre-Tuned Values in lll.cfg and Python Defaults](#pre-tuned-values-in-lllcfg-and-python-defaults)
+  - [Optional: Toolhead Switch Sensor for Loading and Unloading](#optional-toolhead-switch-sensor-for-loading-and-unloading)
+  - [Optional: MCU-Local HALL2 Stop](#optional-mcu-local-hall2-stop)
+  - [Multiple Buffers (Multi-Buffer)](#multiple-buffers-multi-buffer)
+  - [High-Flow Control and Debug Switches](#high-flow-control-and-debug-switches)
+- [Operation, Buttons, Macros, and G-Code Commands](#operation-buttons-macros-and-g-code-commands)
+  - [Normal Operation](#normal-operation)
+  - [Hardware Buttons](#hardware-buttons)
+  - [Included Macros in lll.cfg](#included-macros-in-lllcfg)
+  - [Plugin G-Code Commands](#plugin-g-code-commands)
+  - [Live Runtime Tuning with BUFFER_SET](#live-runtime-tuning-with-buffer_set)
+- [Diagnostics, Status, and Logs](#diagnostics-status-and-logs)
+  - [Quickest Health Check](#quickest-health-check)
+  - [Toggling Console Sensor Messages](#toggling-console-sensor-messages)
+  - [HALL3 Diagnostics and Refill Semantics](#hall3-diagnostics-and-refill-semantics)
+  - [Status Fields for Macros](#status-fields-for-macros)
+  - [Debug Logs and Baseline Logfile](#debug-logs-and-baseline-logfile)
+- [Faults and Troubleshooting](#faults-and-troubleshooting)
+  - [Plugin Fails to Start Because of motion_queuing](#plugin-fails-to-start-because-of-motion_queuing)
+  - [JAM Faults and Recovery](#jam-faults-and-recovery)
+  - [HALL1 Overflow and 30-Second Pause During Loading](#hall1-overflow-and-30-second-pause-during-loading)
+  - [Filament Runout at Buffer Entrance](#filament-runout-at-buffer-entrance)
+  - [Toolhead Sensor Errors and Distance Mode](#toolhead-sensor-errors-and-distance-mode)
+  - [Other Common Issues](#other-common-issues)
+- [6-Module Architecture in klipper_extras](#6-module-architecture-in-klipper_extras)
+- [Tests, Tools, and Known Limits](#tests-tools-and-known-limits)
+  - [Unit and Integration Tests with pytest](#unit-and-integration-tests-with-pytest)
+  - [Tools and Verification Scripts in tools](#tools-and-verification-scripts-in-tools)
+  - [Automated Baseline Tests with buffer_baseline_suite.py](#automated-baseline-tests-with-buffer_baseline_suitepy)
+  - [Known Limits](#known-limits)
 - [Flashing Firmware](#flashing-firmware)
 - [Credits](#credits)
 - [License](#license)
 
 ---
 
-## What the Plugin Does
+## How It Works
 
-The buffer tracks four main states via its built-in sensors:
+The Mellow LLL Plus Buffer reports its mechanical fill state through three Hall sensors plus an entrance filament sensor:
 
-| Signal | Simple meaning | Reaction |
-|---|---|---|
-| `HALL3` | Buffer is empty / arm at bottom | Buffer feeds filament in |
-| Middle zone | Buffer is in its normal working range | Buffer holds or feeds to match usage |
-| `HALL2` | Buffer is full | Buffer stops feeding |
-| `HALL1` | Buffer is overfilled / critical end-stop | Immediate safety stop |
+| Signal | Config Pin (`lll.cfg`) | Meaning | Reaction |
+|---|---|---|---|
+| `HALL3` | `hall_empty_pin` | Buffer is empty / arm at bottom | Allowed to refill once real extrusion is active |
+| Middle zone | no Hall active | Buffer is in its working range | Holds or feeds proportionally to extruder usage |
+| `HALL2` | `hall_full_pin` | Buffer is full | Stops feeding |
+| `HALL1` | `hall_overflow_pin` | Buffer is overfilled / critical end-stop | Safety stop / `OVERFLOW` lockout |
+| Entrance | `entrance_pin` | Filament at buffer entrance | Detects insertion (initial grip) and filament runout |
 
-In its current default mode, the plugin is more than a simple "on/off" switch.
-It measures how fast your extruder actually consumes filament and adjusts the
-buffer feed speed accordingly.
+In the default mode (`use_flush_callback_bang_bang: True`), the plugin does more than simple on/off switching:
 
-In simple terms:
-
-1. The toolhead pulls filament into the hotend.
-2. The buffer measures how fast filament is being used.
-3. The buffer motor pushes the matching amount forward.
-4. The Hall sensors keep the buffer inside safe mechanical limits.
-
-That is why this project uses its own independent motion queue during printing
-instead of `SYNC_EXTRUDER_MOTION` or `MANUAL_STEPPER MOVE` in the normal
-`AUTO` print path.
+1. The extruder pulls filament into the hotend.
+2. `ExtruderVelocityTracker` measures real filament usage (preferring Klipper's MCU position history `find_past_position`).
+3. `FeedSpeedController` computes the target feed speed from sensor zone, linear extruder velocity, and volumetric flow (`mm³/s`).
+4. Inside Klipper's flush callback (`motion_queuing.register_flush_callback(..., can_add_trapq=True)`), the buffer appends moves to its own trapq — in parallel with the toolhead, without using `SYNC_EXTRUDER_MOTION` or `MANUAL_STEPPER MOVE`.
+5. `HALL2` and `HALL1` mechanically bound and protect the motion.
 
 ### What the plugin is NOT meant to do
 
-- It should never intentionally pause your printhead during normal printing.
-- It is not a second XYZ kinematic system.
-- It cannot fix severely miscalibrated hardware on its own.
-- It does not replace a true filament encoder or hardware stall detection.
-
----
-
-## What Changed Compared to Older Versions
-
-If you know older branches or older documentation, keep these points in mind:
-
-- The active printing path uses the Python extension with its own independent
-  motion queue.
-- The included `lll.cfg` matches this current refactored architecture.
-- Standard operation uses Klipper's modern `motion_queuing` integration via
-  `use_flush_callback_bang_bang: True`.
-- Print start is intentionally guarded: `AUTO` streaming stays locked until
-  real extruder movement is detected.
-- High-flow compensation prevents the buffer from falling behind in the middle
-  zone at high volumetric flow rates.
+- It must not intentionally pause your printhead during normal printing.
+- It is neither a second XYZ kinematic system nor an MMU controller.
+- It does not replace proper mechanical calibration, a true filament encoder, or hardware stall detection.
 
 ---
 
@@ -106,146 +101,333 @@ If you know older branches or older documentation, keep these points in mind:
 
 You need:
 
-- **recent official mainline Klipper** (`Klipper3d/klipper`) that includes the
-  internal `motion_queuing` module (`klippy/extras/motion_queuing.py` with
-  `register_flush_callback(..., can_add_trapq=True)`)
-  - **Important:** Only **mainline Klipper** is officially supported and
-    tested. Older Klipper builds (e.g. v0.12), **manufacturer/vendor forks**
-    (such as pre-installed Klipper on Creality, Qidi, Sovol, Elegoo, or older
-    BTT/Fly images), and **RatOS v2.1.x** (pins `Rat-OS/klipper` on Klipper
-    `v0.12.0` without `motion_queuing`) will fail to start Klipper. **Kalico**
-    is currently not officially supported/tested (builds up to `v2026.09.00`
-    lack `motion_queuing`; newer builds from `v2026.10.00` onward differ in
-    module/import internals and remain unverified — see
-    [Plugin Fails to Start Because of `motion_queuing`](#plugin-fails-to-start-because-of-motion_queuing)).
-  - `./install.sh` automatically checks `motion_queuing.py` before installing
-    and warns if your Klipper build is incompatible.
+- **Recent official mainline Klipper** (`Klipper3d/klipper`) with the internal `motion_queuing` module (`klippy/extras/motion_queuing.py` including `register_flush_callback(..., can_add_trapq=True)`).
+  - Tests run on **mainline Klipper**. For vendor forks, RatOS and Kalico, check the installed API. The extension cannot start without the module. See [troubleshooting](#plugin-fails-to-start-because-of-motion_queuing).
+  - `./install.sh` checks `motion_queuing.py` automatically before installing and warns on incompatible Klipper builds.
   - Quick check via SSH on your printer host:
     ```bash
     ls ~/klipper/klippy/extras/motion_queuing.py
     grep -n "can_add_trapq" ~/klipper/klippy/extras/motion_queuing.py
     git -C ~/klipper log -1 --oneline
     ```
-- a working `[mcu LLL_PLUS]` entry (USB connection to the buffer board)
-- the Mellow LLL Plus buffer with stepper and Hall/entrance sensors wired up
-- in `printer.cfg`, at minimum:
-  - `[pause_resume]` (so Klipper can pause on jams or filament runout)
-  - `[respond]` for the `M118` messages in load and unload workflows
-  - `[extruder]`
-  - `max_extrude_only_distance` large enough for your load/unload macros
-
-With the included `lll.cfg`, set at least this value on your extruder:
+- A working `[mcu LLL_PLUS]` entry (USB connection to the buffer board) with stepper, Hall sensors, entrance sensor, and buttons wired up.
+- In `printer.cfg` (or included files), at minimum:
+  - `[pause_resume]` (for `PAUSE` on `JAM` or `runout_pause: True`)
+  - `[respond]` (for `M118` messages during load and unload workflows)
+  - `[extruder]` with a sufficiently large `max_extrude_only_distance`:
 
 ```ini
 [extruder]
 max_extrude_only_distance: 400
 ```
 
-Why 400?
-
-- `load_slow_distance` in the included config is 100 mm
-- `unload_sync_distance` in the included config is 400 mm
-
-For safety, Klipper normally rejects long extruder-only moves (moves without
-X/Y travel). Because `UNLOAD_FILAMENT` retracts `unload_sync_distance` in one
-continuous move, `max_extrude_only_distance` must be at least as large as the
-longest extruder move in your config.
+Why at least `400`? In the default configuration, `load_slow_distance` is `100 mm`, while `UNLOAD_FILAMENT` retracts `unload_sync_distance: 400` continuously during the synced retract phase. `max_extrude_only_distance` must be at least as large as the longest extruder-only move in your configuration.
 
 ---
 
-## Installation
+## Getting Started: Installation, Updates, and Migration
 
-### 1. Clone the repository
+Choose the path that matches your current setup. Always install, update, or migrate while the **printer is idle** (no active print).
+
+### Option 1: Fresh Installation on `main`
+
+1. **Clone the repository** (default branch is `main`):
+   ```bash
+   cd ~
+   git clone https://github.com/Avatarsia/BufferPLUS-klipper.git
+   cd BufferPLUS-klipper
+   ```
+2. **Run the interactive installer:**
+   ```bash
+   ./install.sh
+   ```
+   The installer first verifies Klipper's `motion_queuing` compatibility and then idempotently performs the steps you approve (individually or all missing steps at once):
+   - symlinks `buffer_feeder.py` and its private sidecar modules into `~/klipper/klippy/extras/`
+   - copies `lll.cfg` to `~/printer_data/config/lll.cfg` (directly editable in Mainsail/Fluidd)
+   - adds `[include lll.cfg]` to `~/printer_data/config/printer.cfg` (safely **before** any existing `SAVE_CONFIG` block)
+   - optionally adds `[update_manager buffer_feeder]` to `~/printer_data/config/moonraker.conf`
+   - optionally restarts Klipper (`sudo systemctl restart klipper`)
+3. **Set your USB serial ID and pins in `~/printer_data/config/lll.cfg`** (`serial:` under `[mcu LLL_PLUS]`). Restart Klipper after saving, even if the installer already restarted the service.
+   ```bash
+   sudo systemctl restart klipper
+   ```
+4. **Verify in the Klipper console:**
+   ```gcode
+   BUFFER_STATE_DUMP BUFFER=mellow
+   ```
+   Before running `LOAD_FILAMENT` for the first time without a toolhead switch sensor, measure `load_fast_distance` using `MEASURE_LOAD_START` (see [Initial Setup Values](#initial-setup-values)).
+
+### Option 2: Existing Installation Already on `main`
+
+Verify that your clone is on `main` if unsure:
 
 ```bash
-cd ~
-git clone https://github.com/Avatarsia/BufferPLUS-klipper.git
-cd BufferPLUS-klipper
+cd ~/BufferPLUS-klipper
+git branch --show-current
 ```
 
-New installations and updates use `main`.
-
-### 2. Run the installer
+If it prints `main`, all future updates simply require:
 
 ```bash
-./install.sh
+cd ~/BufferPLUS-klipper
+./update.sh
 ```
 
-The installer can:
+`./update.sh` checks for a clean working tree, fast-forwards `main` from `origin/main`, re-executes itself if `update.sh` changed, migrates recognized legacy config templates/standard macro bodies and the Moonraker entry (with backups), updates all extension symlinks, rolls over `klippy.log` via Moonraker (configurable), and restarts Klipper.
 
-- symlink the Python extension files into `klippy/extras/`
-- copy `lll.cfg` to `printer_data/config/`
-- add `[include lll.cfg]` to `printer.cfg`
-- optionally add the Moonraker `update_manager` block
+### Option 3: Legacy Installations and Migration from Older Branches
 
-### 3. Restart Klipper
+> **Important:** All legacy remote branches have been deleted. **Do NOT run `git pull`** on an old branch — it will fail because the old remote branch no longer exists.
+
+#### 1. Inspect and back up first
+
+Ensure the printer is idle, back up `~/printer_data/config/lll.cfg` (and `moonraker.conf` if applicable), and inspect your clone:
 
 ```bash
-sudo systemctl restart klipper
+cd ~/BufferPLUS-klipper
+git branch --show-current
+git status -sb
 ```
 
-### 4. Verify in the console
+Only if `git status -sb` shows **no** local changes (no modified, staged, or untracked files) and you are on one of the recognized legacy branches (`refactor/cleanup-all-phases`, `refactor/reduce-codebase-50pct`, `fix/auto-chunk-throughput`, or `fix/pr60-watchdog`), run the one-time migration command:
 
-In your Klipper console (Mainsail / Fluidd):
+#### 2. One-time migration to `main` (works for `--single-branch` clones too)
 
-```gcode
-BUFFER_STATE_DUMP BUFFER=mellow
+```bash
+cd ~/BufferPLUS-klipper
+git fetch --no-tags --refmap= origin refs/heads/main:refs/remotes/origin/main && git merge --ff-only --no-overwrite-ignore refs/remotes/origin/main && ./update.sh
 ```
 
-If you only have a single buffer instance, most commands also work without
-`BUFFER=mellow`. This documentation writes `BUFFER=mellow` explicitly so every
-example stays unambiguous.
+#### 3. What `update.sh` actually does during the switch
 
-### Multiple Buffers (Multi-Buffer): Which Setup Works How?
+The updated `update.sh` switches the clone to `main` in the following steps.
 
-Quick overview depending on your printer hardware:
+1. **Branch and clean-tree check:** Accepts only `main` and the four recognized legacy branches (`refactor/cleanup-all-phases`, `refactor/reduce-codebase-50pct`, `fix/auto-chunk-throughput`, `fix/pr60-watchdog`). A detached `HEAD`, an unknown branch, or any modified/staged/untracked file aborts immediately.
+2. **Explicit fetch of `origin/main`:** Fetches `refs/heads/main` directly into `refs/remotes/origin/main` (this also works on `--single-branch` clones).
+3. **Ancestry check (`--is-ancestor`):** Verifies that neither your current branch nor an existing local `main` contains commits outside `origin/main`.
+4. **Switch to `main`:** If local `main` already exists, it runs `git checkout --no-overwrite-ignore main` followed by `git merge --ff-only --no-overwrite-ignore refs/remotes/origin/main`. Otherwise, it creates `main` from `refs/remotes/origin/main`.
+5. **Fix refspec and upstream tracking:** For a `--single-branch` clone of a legacy branch, `git remote set-branches origin main` updates the fetch refspec to `main`; otherwise `main` is added if not already covered. It then configures `origin/main` as upstream for `main` (`git branch --set-upstream-to=origin/main main`) so future `git fetch`/`git pull` calls work normally.
+6. **Self-re-exec on script update:** If `update.sh` itself changed, it automatically re-runs the new `update.sh` via `exec bash` before migrating configs, updating symlinks, or restarting services.
+7. **Config migration, symlinks, log rollover, and Klipper restart:** Verifies `klippy/extras/` has no foreign files/links, runs `python3 tools/migrate_update_config.py`, updates symlinks, rolls over `klippy.log`, and restarts Klipper.
 
-| Your setup | Does it work? | How? |
+Confirm afterwards:
+
+```bash
+git branch --show-current
+# Expected output: main
+```
+
+If `update.sh` updated `moonraker.conf` to `primary_branch: main`, also restart Moonraker (`sudo systemctl restart moonraker`).
+
+From then on, future updates are simply `./update.sh`.
+
+#### 4. Abort behavior on dirty or diverging clones
+
+`update.sh` stops before restarting Klipper in the following cases.
+
+- local changes in the repository (modified, staged, or untracked files)
+- detached `HEAD` or an unrecognized branch name
+- local commits on your current branch or local `main` that are not in `origin/main`
+- unreachable `origin` remote
+- a foreign file or unrelated symlink under one of the module names in `~/klipper/klippy/extras/`
+
+**Check what changed after an abort.** Git may already be on `main`. The script updates each config file separately. If `moonraker.conf` fails, `lll.cfg` may already have changed. Compare the files with their `*.bak.*` backups, fix the cause and run `./update.sh` again.
+- any error while backing up or migrating `lll.cfg` or `moonraker.conf`
+
+**Important:** Do **not** use destructive Git commands when an abort occurs (no `git reset --hard`, no `git clean`, no forced overwrite). Instead, inspect what changed with `git status -sb`, `git diff`, and `git log --oneline -n 5`, back up `~/printer_data/config/lll.cfg` and any local files, and if needed create a fresh clone on `main` (Option 1) and copy your saved pins and calibration values back in.
+
+---
+
+## Paths, Symlinks, Config Backups, and Moonraker
+
+### Default Paths and Environment Variables
+
+Both `install.sh` and `update.sh` support overriding standard paths and service names via environment variables:
+
+| Variable | Default | Used by | Purpose |
+|---|---|---|---|
+| `KLIPPER_DIR` | `~/klipper` | `install.sh`, `update.sh` | Klipper directory (`klippy/extras/`) |
+| `PRINTER_CFG_DIR` | `~/printer_data/config` | `install.sh`, `update.sh` | Directory containing `lll.cfg` and `printer.cfg` |
+| `MOONRAKER_CONF` | `${PRINTER_CFG_DIR}/moonraker.conf` | `install.sh`, `update.sh` | Path to `moonraker.conf` (supports custom paths) |
+| `KLIPPER_SERVICE` | `klipper` | `install.sh`, `update.sh` | systemd service name to restart |
+| `MOONRAKER_URL` | `http://127.0.0.1:7125` | `update.sh` | Base URL for `klippy.log` rollover |
+| `ROLLOVER_KLIPPY_LOG` | `1` | `update.sh` | `1` = roll over `klippy.log` before restart, `0` = skip |
+| `ENABLE_SPARSE_CHECKOUT` | `0` | `update.sh` | Opt-in (`1`) Git sparse-checkout excluding `/tests/` on the printer |
+
+Examples:
+
+```bash
+ROLLOVER_KLIPPY_LOG=0 ./update.sh
+MOONRAKER_URL=http://127.0.0.1:7125 MOONRAKER_CONF=~/printer_data/config/moonraker.conf ./update.sh
+ENABLE_SPARSE_CHECKOUT=1 ./update.sh
+```
+
+### Symlinks in `klippy/extras`
+
+- Both `install.sh` and `update.sh` create flat symlinks in `${KLIPPER_DIR}/klippy/extras/` for `klipper_extras/buffer_feeder.py` and every private sidecar module (`_buffer_config.py`, `_buffer_motion.py`, `_buffer_sensors.py`, `_buffer_workflows.py`).
+- `klipper_extras/__init__.py` is **intentionally not linked** because Klipper already owns `klippy/extras/__init__.py`.
+- Both scripts remove broken symlinks pointing into this clone’s `klipper_extras/` directory. Before confirming, check whether the installer would replace module links pointing to another clone.
+- **Conflict handling:** If a regular file already exists at a target path in `klippy/extras/`, the interactive `./install.sh` backs it up as `<file>.bak` before replacing it with a symlink. The non-interactive `./update.sh` refuses to overwrite foreign files or unrelated symlinks and exits with an error.
+- **Sidecar discovery next to symlink target:** At import time, `buffer_feeder.py` resolves `os.path.realpath(__file__)` and sets its package search path to the real repository directory. This lets Klipper load private sidecar modules even after a pure Moonraker Git update without re-running `install.sh` or defining an `install_script`.
+
+### Config Backups and Automatic Migration
+
+- **`lll.cfg` as an editable copy:** `lll.cfg` is installed as a **regular file copy** (not a symlink) in `~/printer_data/config/lll.cfg` so Mainsail and Fluidd can edit it directly. If `install.sh` finds a legacy symlink, it offers to back it up (`lll.cfg.bak.<timestamp>`) and replace it with a copy.
+- **Interactive diff (`install.sh`):** When your local `lll.cfg` differs from the repository template, `install.sh` displays a `diff -u` (truncated to 60 lines) and lets you choose to keep your local copy (`k`, default — also used in all-at-once mode) or replace it with the repository version (`r`, saving a backup `lll.cfg.bak.<YYYYMMDD-HHMMSS>` first).
+- **Safe `[include lll.cfg]` in `printer.cfg` (`install.sh`):** Before editing `printer.cfg`, `install.sh` creates `printer.cfg.bak.<YYYYMMDD-HHMMSS>`. If a `#*# <------ SAVE_CONFIG ----->` block exists, `[include lll.cfg]` is inserted **above** it so future `SAVE_CONFIG` runs will not overwrite the include. `[pause_resume]` is checked and reported, not inserted automatically (it often lives in an included macro file).
+- **Conservative config migration (`update.sh` -> `tools/migrate_update_config.py`):**
+  - User INI files are **never** re-serialized through an INI parser; comments, formatting, custom pins, and calibration stay intact.
+  - If `~/printer_data/config/lll.cfg` does not exist, the current template is installed.
+  - If `lll.cfg` matches a known unmodified legacy template (by Git blob hash, and is not a symlink), the script creates a backup (`lll.cfg.bak.*`) in the same directory and atomically replaces it with the new template.
+  - If you customized `lll.cfg` (for example pins, serial ID, or tuning), your file is preserved. Only when the indented `gcode:` bodies of `LOAD_FILAMENT` or `BUFFER_BASELINE_RUN` exactly match a known unmodified legacy standard **and** all required `variable_*` entries exist will those standard macro bodies be upgraded (with a `lll.cfg.bak.*` backup) while preserving your variable values. Custom macro edits are never overwritten, and a notice on `stderr` reminds you to compare custom macros against the template.
+  - In `moonraker.conf`, only `primary_branch` inside `[update_manager buffer_feeder]` is updated/added to `main` (with a `moonraker.conf.bak.*` backup). All other `[update_manager ...]` sections remain untouched.
+
+### Moonraker Integration and Log Rollover
+
+Recommended section in `~/printer_data/config/moonraker.conf` (optionally added by `install.sh` and migrated to `primary_branch: main` by `update.sh`):
+
+```ini
+[update_manager buffer_feeder]
+type: git_repo
+path: ~/BufferPLUS-klipper
+origin: https://github.com/Avatarsia/BufferPLUS-klipper.git
+primary_branch: main
+is_system_service: False
+managed_services: klipper
+```
+
+Restart Moonraker after editing `moonraker.conf` (`sudo systemctl restart moonraker`).
+
+Before restarting Klipper, `update.sh` posts `{"application":"klipper"}` to `${MOONRAKER_URL}/server/logs/rollover` by default so each update starts with a fresh `klippy.log`. If `curl` is missing or Moonraker is unreachable, the rollover is skipped without error; set `ROLLOVER_KLIPPY_LOG=0 ./update.sh` to disable it for a run.
+
+---
+
+## Configuration
+
+### Initial Setup Values
+
+These four parameters depend directly on your hardware and Bowden path and should be verified on every printer:
+
+| Parameter | Section | Purpose |
+|---|---|---|
+| `rotation_distance` | `[buffer_feeder mellow]` | Filament travel per buffer motor revolution (`18.86` in `lll.cfg` with `gear_ratio: 50:17`, `microsteps: 16`) |
+| `load_fast_distance` | `[buffer_feeder mellow]` | Fast-feed distance from buffer to just before the toolhead (Python fallback: `1000.0 mm`) |
+| `load_slow_distance` | `[buffer_feeder mellow]` | Synchronized slow feed through heatbreak/hotend (`100 mm` in `lll.cfg`, Python fallback: `180 mm`) |
+| `unload_sync_distance` | `[buffer_feeder mellow]` | Synchronized extruder retract distance during unloading (Python fallback: `400.0 mm`) |
+
+**Calibrating `load_fast_distance` without a toolhead sensor:**
+
+1. Run `MEASURE_LOAD_START BUFFER=mellow` in the console.
+2. Press the **Feed button** on the buffer once -> feeder starts at `manual_speed`.
+3. As soon as filament arrives just before the extruder/hotend, press the **Feed button** again (or run `MEASURE_LOAD_STOP BUFFER=mellow`).
+4. Subtract ~`10–20 mm` safety margin from the reported distance and set `load_fast_distance` in `lll.cfg`. If `load_fast_distance` stays at the `1000 mm` default, `LOAD_FILAMENT` prints a reminder before loading.
+
+### Pre-Tuned Values in `lll.cfg` and Python Defaults
+
+The included `lll.cfg` is pre-configured for the Mellow LLL Plus board (STM32F072 + TMC2208) and the `motion_queuing` print path:
+
+| Parameter | Value in `lll.cfg` | Python Fallback (`_buffer_config.py`) | Meaning |
+|---|---:|---:|---|
+| `feed_speed` | `32` | `30.0` | Upper `AUTO` feed speed (`mm/s`) |
+| `min_feed_floor` | `10.0` | `15.0` | Lower `HALL3` floor so medium/high flows enter dynamic control earlier |
+| `lead_time` | `0.12` | `0.3` | Scheduling lookahead for planned buffer moves (`s`) |
+| `use_flush_callback_bang_bang` | `True` | `False` | Modern flush-callback print path via `motion_queuing` |
+| `flush_callback_chunk_mm` | `45.0` | `15.0` | Configured flush-callback chunk size (`mm`) |
+| `interrupt_chunk_mm` | `3` | `9.0` | Small safety sub-chunks for fast stopping at `HALL2`/`HALL1` (`mm`) |
+| `idle_anchor_mode` | `silent` | `move` | No periodic 0.05 mm watchdog anchor moves while idle |
+| `idle_motor_disable` | `True` | `False` | Automatically disables the buffer stepper in known standby |
+| `grip_duration` | `5` | `10.0` | Initial grip duration on filament insertion (`s` at `grip_speed`, default `55 mm/s`) |
+| `load_slow_distance` | `100` | `180.0` | Synchronized hotend load distance (`mm`) |
+| `max_feed_time` | `180` | `60.0` | Safety time limit for continuous feeds/searches (`s`) |
+| `max_feed_distance` | `4000` | `3000.0` | Safety distance limit (`mm`) |
+| `jam_supply_dwell_time` | `240` | `120.0` | `HALL3` dwell duration during active printing before `JAM SUPPLY` (`s`) |
+| `buffer_debug_metrics` | `True` | `False` | 1 Hz metric logging to `klippy.log` (set to `False` for quiet daily printing) |
+| `buffer_sensor_messages` | `False` | `False` | Silences normal Hall/entrance transitions in the console |
+
+Other notable Python defaults (active unless overridden in `lll.cfg`):
+
+| Parameter | Python Default | Meaning |
+|---|---:|---|
+| `strict_print_start_guard` | `True` | Blocks `AUTO` streaming at print start until real extrusion is detected |
+| `high_flow_mm3s_threshold` | `24.0` | Volumetric flow threshold for middle-zone high-flow carry (`mm³/s`) |
+| `feed_speed_gain` | `1.10` | Proportional gain in the middle zone (`>= 1.0`) |
+| `hall3_demand_gain` | `1.5` | Demand gain while `HALL3` is active with live extrusion (`>= 1.0`) |
+| `feed_hysteresis_stop_factor` | `0.7` | Stop hysteresis factor relative to `min_feed_floor` (`0.1..1.0`) |
+| `hall_debounce_ms` | `50` | Debounce window for Hall and entrance sensors (`ms`; buttons fixed at `10 ms`) |
+| `hall1_persist_timeout` | `2.0` | Escalation time for standalone `HALL1` in `AUTO` mode (`s`) |
+| `jam_clog_dwell_time` / `jam_clog_extrude_min` | `60.0` / `30.0` | Thresholds for `JAM CLOG` (`s` on `HALL2` / `mm` extruded) |
+| `park_full_on_print_end` / `park_full_max_mm` | `True` / `150.0` | One-shot fill to `HALL2` at print end (`complete`/`cancelled`) |
+| `auto_engage_on_boot` / `auto_engage_on_print_start` | `True` / `True` | Automatically engage `AUTO` on boot / print start |
+| `feed_on_manual_extrusion` | `True` | Allows `AUTO` feeding on manual extrusion outside prints |
+| `min_temp` | `180.0` | Minimum hotend temperature for load/unload workflows (`°C`, alongside Klipper's `min_extrude_temp`) |
+
+### Optional: Toolhead Switch Sensor for Loading and Unloading
+
+A Klipper filament switch sensor (`[filament_switch_sensor ...]`) positioned just upstream of the extruder gears can control the load and unload transitions automatically. Enable it in `[buffer_feeder mellow]`:
+
+```ini
+load_endstop_sensor: filament_switch_sensor toolhead
+load_fast_distance: 1000
+load_sensor_to_extruder: 10
+```
+
+Requirements and rules:
+
+- `[filament_switch_sensor toolhead]` must be defined once in `printer.cfg` (or an included file) with the matching `switch_pin`. Do not use a motion sensor, and do not re-define the pin inside `[buffer_feeder]`.
+- Without `load_endstop_sensor`, the distance-based load/unload path remains active. If `load_endstop_sensor` is configured but missing or invalid, Klipper aborts on startup with an explicit error — there is no silent fallback to distance-based loading.
+- Ensure the sensor's `insert_gcode` does not trigger a second load sequence. During the sensor workflow, sensor evaluation stays enabled while automatic insert/runout actions are temporarily suppressed (`min_event_systime = NEVER`) and restored on completion or error.
+
+Behavior with a toolhead sensor:
+
+- **`LOAD_FILAMENT`:** Feeds fast (chunks capped at `min(3, interrupt_chunk_mm, max_move_chunk_mm)` mm) until the sensor triggers, subtracts any nominal overrun traveled after detection, and feeds the remaining `load_sensor_to_extruder` offset (default `10 mm`) slowly. Then extruder and buffer run in sync for `load_slow_distance` at `load_slow_speed` (the legacy `HALL2` staging step is skipped). If the sensor is already triggered at the start, fast feed and offset feed are skipped.
+  - An early trigger ends fast feed cleanly; without a trigger, the search aborts no later than **110%** of `load_fast_distance` (or at `max_feed_time`). The low-level `BUFFER_LOAD_PHASE1` command retains its **90..110%** verification window (overridable via `DISTANCE`).
+  - If `HALL1` activates during fast feed to the sensor, feeding pauses and resumes automatically once `HALL1` clears. Only if `HALL1` stays continuously active for more than **30 seconds** does it abort (`max_feed_time` excludes these `HALL1` pauses; the 110% distance limit applies across all resumes). After sensor arrival — and on `JAM`, `HALT`, or sensor faults — immediate aborts apply.
+- **`UNLOAD_FILAMENT`:** Polls the sensor between short completed 1 mm moves during tip forming and synced retract (in recovery from `JAM`/`OVERFLOW`, tip cycles are automatically skipped). As soon as the sensor clears, `SYNC` ends and the buffer retracts alone until the entrance sensor clears. If the sensor is already clear at start, the synced phase is skipped. `SYNC_DIST` / `unload_sync_distance` caps the search and aborts if the sensor fails to clear.
+
+Physical note: Distance is computed from scheduled nominal moves (slip is not measured). Sensor latency, 10 ms polling, and already-queued steps cause slight overshoot — this is not a hardware-immediate homing endstop, so place the switch upstream of any hard mechanical stop.
+
+### Optional: MCU-Local `HALL2` Stop
+
+For setups that want `HALL2` to stop feeding directly on the buffer MCU instead of waiting for host polling, the optional `AutoRefill` mode is available:
+
+```ini
+[buffer_feeder mellow]
+use_flush_callback_bang_bang: True
+auto_refill_mcu_stop: True
+auto_refill_jam_surplus_mm: 15.0
+```
+
+- `auto_refill_mcu_stop: True` strictly requires `use_flush_callback_bang_bang: True`, a positive `auto_refill_jam_surplus_mm`, and `hall_full_pin` (`HALL2`) on the **same MCU** as the buffer stepper.
+- When refilling from `HALL3`, `HALL2` is armed as an MCU-local endstop and the move is split into continuous 3 mm segments. Upon trigger, the buffer MCU halts immediately and the host resynchronizes position and queue state.
+- If `HALL2` remains clear past `jam_supply_dwell_time`, `JAM SUPPLY` triggers only once actual feed surplus (fed minus extruded) reaches `auto_refill_jam_surplus_mm`; below that threshold, a low-reserve warning is printed (`HALL2 frei: zu wenig Foerderreserve`).
+
+### Multiple Buffers (Multi-Buffer)
+
+Quick overview for different printer setups:
+
+| Your Setup | Does it work? | How? |
 |---|---|---|
 | **1 toolhead + 1 buffer** | **Yes (default)** | Use `lll.cfg` out of the box. |
-| **Multiple toolheads / extruders + 1 buffer each** (e.g. IDEX or toolchanger with `extruder` and `extruder1`) | **Yes, built in** | Assign `extruder:` inside each `[buffer_feeder NAME]` section. **No Happy Hare needed.** |
-| **1 toolhead (1 extruder) + multiple buffers** (e.g. multiple spools into a Y-splitter / 4-in-1 hub feeding *one* toolhead) | **No automatic filament switching** | This plugin is neither an MMU controller like Happy Hare nor passive. See the FAQ below. |
+| **Multiple toolheads / extruders + 1 buffer each** (e.g. IDEX or toolchanger with `extruder` and `extruder1`) | **Yes, built in** | Set `extruder:` inside each `[buffer_feeder NAME]` section. **No Happy Hare needed.** |
+| **1 toolhead (1 extruder) + multiple buffers** (e.g. via Y-splitter / 4-in-1 hub into *one* toolhead) | **No automatic filament switching** | This plugin is neither an MMU controller nor passive (see below). |
 
-#### FAQ: 1 toolhead with multiple buffers -- Happy Hare or passive?
+#### FAQ: 1 toolhead with multiple buffers (Happy Hare or passive?)
 
-Many users assume an extra buffer just sits there "passively" and only pushes
-when filament pulls on its lever. **With this Klipper plugin, it is NOT
-passive:**
+With this Klipper plugin, a buffer does **not** operate passively in the background:
 
 - Every configured `[buffer_feeder]` actively monitors its assigned extruder.
-- By default, every buffer enters `AUTO` mode automatically on boot
-  (`auto_engage_on_boot: True`) and at print start
-  (`auto_engage_on_print_start: True`), and runs clog detection (`CLOG` / `JAM`).
-- If **multiple buffers are in `AUTO` mode watching the same `extruder` at the
-  same time**, an unused/parked buffer still sees every extrusion move. It will
-  either try to feed unnecessarily or -- if parked full at `HALL2` -- falsely
-  trigger a **CLOG/JAM** after 60 s and 30 mm of extrusion, pausing your print.
+- By default, every buffer enters `AUTO` on boot (`auto_engage_on_boot: True`) and at print start (`auto_engage_on_print_start: True`), and monitors for `CLOG`/`JAM`.
+- If multiple buffers are simultaneously in `AUTO` watching the same `extruder`, an unused parked buffer still sees every extrusion move — it will either feed unnecessarily or (if parked full on `HALL2`) falsely trigger a `CLOG` JAM after 60 s and 30 mm of extrusion, pausing the print.
 
-Depending on what you want with "1 toolhead + multiple buffers", there are three
-clean options:
+Three clean approaches for this setup:
 
-1. **Automatic multi-color / multi-material changes during a print (`T0`, `T1`, ...):**
-   You need an MMU controller such as **Happy Hare** (or AFC / custom
-   toolchange macros) to manage lanes, splitter moves, and toolchanges.
-   *Important:* Happy Hare and `[buffer_feeder]` cannot control the same stepper
-   pins at the same time.
-2. **Manual spool switching between prints with this plugin (e.g. via a splitter):**
-   Define multiple `[buffer_feeder]` sections pointing to `extruder`, and set
-   `auto_engage_on_boot: False` and `auto_engage_on_print_start: False` in
-   `lll.cfg` so inactive buffers stay idle. Before printing, turn **only the
-   loaded buffer** on (`BUFFER_AUTO_ON BUFFER=<active>`) and turn all others off
-   (`BUFFER_AUTO_OFF BUFFER=<inactive>`).
-3. **Purely passive / standalone spool buffers** (for example local buffers
-   sitting in front of an MMU, reacting only to their own mechanical arm
-   without Klipper controlling them):
-   That requires the **stock standalone Mellow STM32 firmware** on the buffer
-   board rather than this Klipper plugin.
+1. **Automatic multi-color / multi-material changes during a print (`T0`, `T1`, …):** Use an MMU controller such as **Happy Hare** or **AFC** (Happy Hare and `[buffer_feeder]` must never control the same stepper pins simultaneously).
+2. **Manual spool switching between prints (e.g. via a splitter):** Define multiple `[buffer_feeder]` sections pointing to `extruder`, and set `auto_engage_on_boot: False` and `auto_engage_on_print_start: False`. Before printing, enable only the active buffer (`BUFFER_AUTO_ON BUFFER=<active>`) and disable all others (`BUFFER_AUTO_OFF BUFFER=<inactive>`).
+3. **Purely passive standalone spool buffers** (for instance in front of an MMU): Use the stock standalone Mellow firmware on the buffer board rather than this Klipper extension.
 
 #### Configuration for multiple extruders (1 buffer per extruder)
 
-Each `[buffer_feeder NAME]` section can be bound to its own Klipper extruder via
-`extruder:`. If omitted, it defaults to `extruder`. The snippet below adds the
-relevant lines to your hardware sections:
+Each `[buffer_feeder NAME]` section can bind to its own Klipper extruder via `extruder:` (default: `extruder`):
 
 ```ini
 [buffer_feeder mellow]
@@ -257,16 +439,10 @@ extruder: extruder1
 # Separate stepper, sensor pins, and options for the second buffer
 ```
 
-- Both extruders must exist in Klipper. Unknown or invalid extruder objects are
-  rejected during connect.
-- Each buffer needs its own pins and its own TMC driver section, e.g.
-  `[tmc2208 buffer_feeder mellow2]`. Separate boards need their own `[mcu ...]`
-  names and serial addresses; update the pin prefixes accordingly.
-- Only duplicate the hardware sections, not all of `lll.cfg`: the shared macros
-  must only be defined once.
-- AUTO feed demand, temperature checks, CLOG detection, and runout follow-on
-  each use the buffer's assigned extruder. Print status, print end, and `PAUSE`
-  still apply printer-wide.
+- Both extruders must exist in Klipper; unknown or invalid objects are rejected during connect.
+- Each buffer needs its own pins and TMC driver section (e.g. `[tmc2208 buffer_feeder mellow2]`); separate boards require separate `[mcu ...]` names and serial addresses.
+- Duplicate only the hardware sections, **not** the shared macros in `lll.cfg` (define macros once).
+- `AUTO` demand, temperature checks, `CLOG` detection, and runout follow-on each track the buffer's assigned extruder; print status, print end, and `PAUSE` remain printer-wide.
 
 ```gcode
 BUFFER_AUTO_ON BUFFER=mellow
@@ -279,510 +455,254 @@ LOAD_FILAMENT BUFFER=mellow2
 UNLOAD_FILAMENT BUFFER=mellow2
 ```
 
-The included `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, and `CLEAR_JAM` macros accept
-`BUFFER=`; if omitted, `mellow` remains the macro default. With multiple buffer
-instances, direct plugin commands always require `BUFFER=NAME`.
-`BUFFER_SYNC_TO_EXTRUDER`, `BUFFER_LOAD_SYNCED`, and the LOAD/UNLOAD workflows
-default to the buffer's configured extruder. Passing an explicit `EXTRUDER=`
-only applies to that single command and does not change the AUTO assignment.
-Workflows that issue `G1 E` reject a mismatched active extruder before heating
-or feeding; there is no automatic tool switching.
+Multi-instance notes:
 
-`BUFFER_BASELINE_RUN` also accepts `BUFFER=` and defaults to `mellow`.
+- With a single buffer instance, the plugin also registers all commands without `BUFFER=` as a default. Once **multiple** `[buffer_feeder ...]` instances exist, direct plugin commands always require `BUFFER=<NAME>`.
+- The macros `LOAD_FILAMENT`, `UNLOAD_FILAMENT`, `CLEAR_JAM`, and `BUFFER_BASELINE_RUN` accept `BUFFER=` and default to `mellow`.
+- Workflows that execute `G1 E` reject a mismatched active extruder before heating or feeding (no automatic tool switching). Passing an explicit `EXTRUDER=` applies only to that single command and does not change the `AUTO` assignment.
+- **Custom macros:** The internal G-Code state slot is named `buffer_feeder_op_<buffer_name>` (e.g. `buffer_feeder_op_mellow2`). Prefer calling `BUFFER_SAVE_MACRO_STATE`, `BUFFER_RESTORE_MACRO_STATE`, and `BUFFER_RESTORE_STATE` with `BUFFER=<NAME>`.
 
-Migration note for custom macros: the internal GCode state slot is now named
-`buffer_feeder_op_<buffer_name>` instead of `buffer_feeder_op` (for example
-`buffer_feeder_op_mellow2`). Update custom `SAVE_GCODE_STATE` /
-`RESTORE_GCODE_STATE` calls accordingly, or preferably use
-`BUFFER_SAVE_MACRO_STATE`, `BUFFER_RESTORE_MACRO_STATE`, and
-`BUFFER_RESTORE_STATE` with `BUFFER=NAME`, which also track recovery state.
+### High-Flow Control and Debug Switches
 
-### Updating
+Above `high_flow_mm3s_threshold` (default `24.0 mm³/s`, exit hysteresis `1.0 mm³/s`), the controller keeps an active middle-zone feed episode running proportionally via high-flow carry (`0.75 s` grace) even when linear extruder velocity is still below `min_feed_floor`.
 
-**One-time migration to `main`** while the printer is idle. The old updater
-copies the example config even after pulling a newer script. Fetch the new
-script before running it in the installation directory.
+Practical context: `24 mm³/s` with `1.75 mm` filament is only ~`10 mm/s` linear extruder speed. That is why `min_feed_floor` is set to `10.0` in `lll.cfg`, allowing a smooth transition out of the fixed `HALL3` minimum into dynamic speed matching around `24–30 mm³/s`.
 
-```bash
-cd ~/BufferPLUS-klipper && git pull --ff-only && ./update.sh
-```
-
-The updater switches legacy project branches to `main`, tracks `origin/main`
-and restarts Klipper. It stops on local Git changes or diverging history.
-It preserves custom printer pins and calibration and backs up recognized
-old templates before replacing them. Unmodified LOAD and BASELINE macro bodies
-are upgraded even when the pins have changed. If you see a warning about custom
-macros, compare `LOAD_FILAMENT` and `BUFFER_BASELINE_RUN` with the template.
-The interactive installer `./install.sh` shows differences.
-
-For later updates run `./update.sh`. This rotates `klippy.log` via Moonraker
-before restarting Klipper by default. Verify `git branch --show-current`
-prints `main`.
-
-To skip log rollover for one run:
-
-```bash
-ROLLOVER_KLIPPY_LOG=0 ./update.sh
-```
-
-If Moonraker runs on a non-default port/URL:
-
-```bash
-MOONRAKER_URL=http://127.0.0.1:7125 ./update.sh
-```
-
-### Moonraker Auto-Update
-
-The updater backs up and adjusts the BufferPLUS entry in `moonraker.conf`.
-Set `MOONRAKER_CONF` for a separate file. Restart Moonraker after a change.
-Klipper loads private modules alongside the target of the `buffer_feeder.py`
-symlink, so a Git update needs no new links or `install_script`.
-
-Example:
-
-```ini
-[update_manager buffer_feeder]
-type: git_repo
-path: ~/BufferPLUS-klipper
-origin: https://github.com/Avatarsia/BufferPLUS-klipper.git
-primary_branch: main
-is_system_service: False
-managed_services: klipper
-```
+| Debug Parameter | Effect |
+|---|---|
+| `buffer_debug_events` | Writes decision and sensor events (`buffer_event[...]`) to `klippy.log` |
+| `buffer_debug_metrics` | Writes 1 Hz telemetry (`buffer_metrics: ...`) to `klippy.log` |
+| `buffer_sensor_messages` | Toggles normal HALL1/2/3 and entrance transitions in the console |
 
 ---
 
-## Key Configuration
+## Operation, Buttons, Macros, and G-Code Commands
 
-Not every option matters equally to every user. In practice, there are two
-groups of settings:
+### Normal Operation
 
-### Values you will almost always tune for your printer
+- **Normal printing:** Filament is loaded in the buffer. After print start, the plugin waits (via `strict_print_start_guard: True`) for real extruder motion and then automatically engages parallel feeding. At print end (`complete`/`cancelled`), `park_full_on_print_end: True` performs a one-shot fill to `HALL2` so the arm parks cleanly.
+- **Loading filament:** `LOAD_FILAMENT` (preheats to `AUTO_HEAT_TARGET` if needed, fast-feeds to just before the toolhead or to the toolhead switch sensor, fills to `HALL2` in distance mode, then feeds synchronously into the hotend).
+- **Unloading filament:** `UNLOAD_FILAMENT` (preheats if needed, forms the tip, optionally cools, retracts synchronously with the extruder, then retracts through the buffer until the entrance sensor clears).
+- **Manual grip/fill:** `FORCE_BUFFER_FILL BUFFER=mellow` (abort with `STOP_BUFFER_FILL BUFFER=mellow`).
+- **Clearing a jam:** `CLEAR_JAM` or `BUFFER_CLEAR_JAM BUFFER=mellow`.
 
-| Parameter | Section | Purpose |
-|---|---|---|
-| `rotation_distance` | `[buffer_feeder mellow]` | accurate filament distance per buffer motor revolution |
-| `load_fast_distance` | `[buffer_feeder mellow]` | fast feed distance from buffer to just before the toolhead |
-| `load_slow_distance` | `[buffer_feeder mellow]` | slow push distance through heatbreak/hotend during loading |
-| `unload_sync_distance` | `[buffer_feeder mellow]` | synchronized extruder retract distance during unloading |
+### Hardware Buttons
 
-### Optional: Toolhead switch sensor for loading and unloading
+The two physical buttons on the buffer (`feed_button_pin` = `PB12`, `retract_button_pin` = `PB13`) are debounced independently at **10 ms** (separate from `hall_debounce_ms`):
 
-A Klipper filament switch sensor located right before the extruder gears can
-automate the transition during loading and unloading. Enable it in
-`[buffer_feeder mellow]`:
+| Gesture | Behavior |
+|---|---|
+| **Single short click** | **No motion** (accidental-tap protection; prints `short click - no action` after `triple_click_window`). **Exception:** During `MEASURE_LOAD_START`, clicking the **Feed button** starts and stops the measurement feed. |
+| **Hold (>= 350 ms)** | Starts continuous motion at `manual_speed` (`15 mm/s`) until release. Returns to `AUTO` after `reenable_cooldown` (`1.0 s`) if ready. |
+| **Double click** | Triggers a single pulse (`manual_chunk_distance`, default `10 mm`, at `manual_speed`) once `triple_click_window` (default `1.5 s`) elapses. |
+| **Triple click** | On releasing the third click, immediately runs only the burst (`burst_distance`, default `1300 mm`, at `burst_speed`, default `50 mm/s`, cooldown `0.5 s`). **Feed burst is disabled by default** (`feed_burst_enabled: False`). **Retract burst is enabled**, stops automatically once the entrance sensor clears, and returns to `IDLE`. |
 
-```ini
-load_endstop_sensor: filament_switch_sensor toolhead
-load_fast_distance: 1000
-load_sensor_to_extruder: 10
+**Button safety locks:**
+
+- Buttons are ignored in `JAM`, `LOAD_PHASE_1`, `LOAD_PHASE_3`, `UNLOAD_PHASE_3`, `INITIAL_GRIP`, while synced, or during `HALT`.
+- During `HALL1 OVERFLOW`, the **Feed button** is blocked while the **Retract button remains allowed** so you can relieve overflow directly at the hardware.
+
+### Included Macros in `lll.cfg`
+
+| Macro | Underlying Command & Key Parameters |
+|---|---|
+| `LOAD_FILAMENT` | Calls `BUFFER_LOAD_FILAMENT` with `ALLOW_DISTANCE=1`, `AUTO_HEAT_TARGET` (default `250`), `TEMP_WINDOW` (default `5`). Accepts `BUFFER=` (default `mellow`), `EXTRUDER=`, and parameter overrides. |
+| `UNLOAD_FILAMENT` | Calls `BUFFER_UNLOAD_FILAMENT`. Accepts `BUFFER=`, `EXTRUDER=`, `AUTO_HEAT_TARGET` (`250`), `TEMP_WINDOW` (`5`), `TIP_CYCLES` (`6`), `TIP_PUSH` (`8`), `TIP_PULL` (`14`), `TIP_SPEED` (`20`), `USE_COOLING_MOVE` (`1`), `COOL_TEMP` (`170`), `COOL_TEMP_MAX` (`COOL_TEMP + 10`), `TIP_FINAL_RETRACT` (`50`), `TIP_FINAL_SPEED` (`50`), `SYNC_DIST` (`unload_sync_distance`), `FAST_SPD` (`unload_fast_speed`), `MAX_DISTANCE` (`unload_fast_max`). |
+| `CLEAR_JAM` | Calls `BUFFER_CLEAR_JAM BUFFER=mellow`. |
+| `BUFFER_BASELINE_RUN` | Calls `BUFFER_RUN_BASELINE` for repeatable constant-flow tests (`TEMP=250`, `FLOW=30`, `DURATION=60`, `X=160`, `Y=160`, `Z=200`, `CHUNK_E=100`, `TRAVEL_F=12000`, `DEFAULT_FILAMENT_DIAMETER=1.75`, `PREP_*`, `TAIL_DURATION=2.0`, plus optional `BUFFER_SET` overrides and `CASE_ID`). Cleanup attempts to restore debug flags, print status, filament diameter, `JAM_ACTION`, `HALL3_DEMAND_GAIN` and G-code state. It turns bench mode off. |
+| `_SAVE_E_MODE` / `_RESTORE_E_MODE` | Internal helper macros wrapping `BUFFER_SAVE_MACRO_STATE` (+ `M83`) and `BUFFER_RESTORE_MACRO_STATE`. |
+
+### Plugin G-Code Commands
+
+All commands are registered as Klipper mux commands keyed by `BUFFER=<NAME>`. When only one buffer instance exists, they also work without `BUFFER=`; examples below pass `BUFFER=mellow` explicitly.
+
+#### Everyday Control
+
+| Command | Purpose |
+|---|---|
+| `BUFFER_AUTO_ON BUFFER=mellow` | Enable `AUTO` mode (checks `HALL1`, `JAM`, busy phase, pause) |
+| `BUFFER_AUTO_ON_IF_READY BUFFER=mellow` | Enable `AUTO` only if ready; skip without raising an error otherwise |
+| `BUFFER_AUTO_OFF BUFFER=mellow [ABORT_WORKFLOW=1\|0]` | Disable `AUTO` (sticky) and clear recovery flags (`ABORT_WORKFLOW=1` aborts active workflows) |
+| `BUFFER_HALT BUFFER=mellow` | Immediate stop (sticky; aborts active workflows, preserves existing `OVERFLOW`/`JAM` lockout) |
+| `BUFFER_WAIT_IDLE BUFFER=mellow` | Wait until moves and busy phases finish |
+| `FORCE_BUFFER_FILL BUFFER=mellow` | Manually trigger initial grip + follow feed (requires filament at entrance) |
+| `STOP_BUFFER_FILL BUFFER=mellow` | Abort active fill/grip/manual loops and return to `IDLE` |
+| `BUFFER_CLEAR_JAM BUFFER=mellow` | Clear `JAM` lockout after resolving the cause |
+
+#### Direct Motion
+
+| Command | Purpose |
+|---|---|
+| `BUFFER_FEED BUFFER=mellow [DISTANCE=<mm>] [SPEED=<mm/s>] [TIMEOUT=<s>]` | Feed filament forward (omit `DISTANCE` for continuous feed until stopped/timeout) |
+| `BUFFER_RETRACT BUFFER=mellow [DISTANCE=<mm>] [SPEED=<mm/s>] [TIMEOUT=<s>]` | Retract filament backward (omit `DISTANCE` for continuous retract until stopped/timeout) |
+
+#### Load, Unload, Sync, and State Recovery
+
+| Command | Purpose |
+|---|---|
+| `BUFFER_LOAD_FILAMENT BUFFER=mellow [ALLOW_DISTANCE=1] [EXTRUDER=...] [AUTO_HEAT_TARGET=250] [TEMP_WINDOW=5]` | Full Python load workflow (uses `load_endstop_sensor` automatically if configured; requires `ALLOW_DISTANCE=1` without a sensor) |
+| `BUFFER_UNLOAD_FILAMENT BUFFER=mellow [...]` | Full Python unload workflow with guaranteed cleanup (`SYNC`, G-Code state) |
+| `BUFFER_LOAD_PHASE1 BUFFER=mellow [DISTANCE=<mm>] [SPEED=<mm/s>]` | Low-level: fast feed to just before the toolhead (90..110% window when an endstop sensor is configured) |
+| `BUFFER_LOAD_PHASE3 BUFFER=mellow [MAX_DISTANCE=<mm>] [SPEED=<mm/s>] [STABLE_TIMEOUT=<s>] [OVERFLOW_OK=0\|1] [CHUNK_DISTANCE=<mm>]` | Low-level: fill buffer until `HALL2` (or stable `HALL1` with `OVERFLOW_OK=1`) |
+| `BUFFER_LOAD_SYNCED BUFFER=mellow [EXTRUDER=extruder] [DISTANCE=<mm>] [SPEED=<mm/s>]` | Final synchronized extruder push with guaranteed `UNSYNC` and E-mode restore |
+| `BUFFER_UNLOAD_PHASE3 BUFFER=mellow [MAX_DISTANCE=<mm>] [SPEED=<mm/s>]` | Low-level: chunked retract until entrance sensor clears |
+| `BUFFER_SYNC_TO_EXTRUDER BUFFER=mellow [EXTRUDER=extruder]` | Bind buffer stepper to extruder trapq |
+| `BUFFER_UNSYNC BUFFER=mellow` | Return buffer stepper to its own trapq |
+| `BUFFER_RESTORE_STATE BUFFER=mellow` | Best-effort restore of a saved `buffer_feeder_op_<name>` G-Code state slot |
+| `BUFFER_SAVE_MACRO_STATE BUFFER=mellow` / `BUFFER_RESTORE_MACRO_STATE BUFFER=mellow` | Internal state save/restore helpers for macros |
+
+#### Calibration, Runout Control, and Benchmarks
+
+| Command | Purpose |
+|---|---|
+| `MEASURE_LOAD_START BUFFER=mellow` / `MEASURE_LOAD_STOP BUFFER=mellow` | Measurement mode for `load_fast_distance` (Feed button starts/stops feed) |
+| `CALIBRATE_FEEDER_SYNC BUFFER=mellow` | Intentional no-op (directs to `MEASURE_LOAD_START`, since the feeder runs decoupled in `AUTO`) |
+| `ENABLE_RUNOUT_SENSOR BUFFER=mellow` / `DISABLE_RUNOUT_SENSOR BUFFER=mellow` | Sets `print_running=1` / `0` (controls runout `PAUSE`) |
+| `BUFFER_STATE_DUMP BUFFER=mellow` | Print complete internal state, sensors, guards, and flags |
+| `BUFFER_SET BUFFER=mellow [KEY=VALUE ...]` | Live runtime tuning without restart (no args prints all current values) |
+| `BUFFER_PREP_BASELINE BUFFER=mellow [CHUNK_MM=5] [SPEED=...] [MAX_DISTANCE=200] [SETTLE_MS=150]` | Move buffer into the neutral sensor zone (all three Hall sensors off) |
+| `BUFFER_BENCH_MODE BUFFER=mellow ENABLE=1\|0 [DURATION=900] [REASON=...]` | Enable/disable benchmark mode (suppresses `JAM`/`CLOG`, attaches `buffer_baseline.log`) |
+| `BUFFER_BENCHMARK_MARK BUFFER=mellow EVENT=<...>` | Emit stable benchmark markers (`SUITE_START/END`, `CASE_START/END`, `MEASURE_START/END`) |
+| `BUFFER_RUN_BASELINE BUFFER=mellow [...]` | Python implementation behind the `BUFFER_BASELINE_RUN` macro |
+
+### Live Runtime Tuning with `BUFFER_SET`
+
+Calling `BUFFER_SET` with no arguments lists all 18 runtime parameters and their current values. Changes take effect immediately and are **not persistent** — copy values that work well into `lll.cfg`.
+
+Examples:
+
+```gcode
+BUFFER_SET BUFFER=mellow
+BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=1
+BUFFER_SET BUFFER=mellow DEBUG_EVENTS=1 DEBUG_METRICS=1
+BUFFER_SET BUFFER=mellow HIGH_FLOW_MM3S=30 LEAD_TIME=0.10 SPEED=40
 ```
 
-`[filament_switch_sensor toolhead]` must be defined once in `printer.cfg` (or
-an included file) with the matching `switch_pin`. Do not use a motion sensor,
-and do not define that pin a second time in `[buffer_feeder]`. The section name
-and pin polarity must match your hardware.
+All supported `BUFFER_SET` parameters:
 
-If `load_endstop_sensor` is omitted, the classic distance-based load/unload
-macros remain active. If a sensor is configured but fails to load, the startup
-error names the missing section and `switch_pin` -- fix the name/section or
-remove `load_endstop_sensor` if you do not have a toolhead sensor. There is no
-silent fallback to distance-based loading when a configured sensor fails.
-
-`LOAD_FILAMENT` feeds fast until the sensor triggers, then feeds slowly by
-`load_sensor_to_extruder` (default **10 mm**) to reach the extruder gears. Any
-nominal overshoot already traveled after detection is subtracted automatically.
-Afterwards, extruder and buffer run in sync for `load_slow_distance` at
-`load_slow_speed`. The older `HALL2` staging phase before sync is skipped on
-this sensor path. If the sensor is already triggered at the start, fast feed and
-offset feed are skipped while HALL and JAM safety checks stay active.
-
-`UNLOAD_FILAMENT` checks the sensor between short completed moves during the
-synchronized retract. As soon as the sensor clears, sync ends and the buffer
-retracts alone until the entrance sensor is clear. If the toolhead sensor is
-already clear at start, the synced phase is skipped. `SYNC_DIST` or
-`unload_sync_distance` caps the sensor search and aborts if the sensor fails to
-clear. Tip-forming retracts are also monitored, and errors cleanly restore sync
-and saved GCode state.
-
-During the sensor workflow, sensor evaluation remains enabled while automatic
-insert/runout actions are temporarily suppressed; the previous state is restored
-on success or error.
-
-During `LOAD_FILAMENT`, an early sensor trigger also stops fast feed cleanly
-(for example when filament is already partially loaded). Without a trigger, the
-search stops with an error no later than 110% of `load_fast_distance`. The direct
-low-level command `BUFFER_LOAD_PHASE1` keeps its 90..110% verification window,
-with `DISTANCE` overriding the target distance. During fast feed to the
-toolhead sensor, `HALL1` pauses feeding and automatically resumes once `HALL1`
-clears; only if `HALL1` stays continuously active for more than **30 seconds**
-does it abort (every clear resets the timer). `max_feed_time` limits total
-search time excluding these `HALL1` pauses, and the 110% distance limit holds
-across all resumes. `JAM`, `HALT`, and sensor faults still abort immediately
-without resuming. After sensor arrival (the 10 mm offset and sync) and in direct
-`BUFFER_LOAD_PHASE1`, standard `HALL1` aborts apply unchanged.
-
-Distance is computed from scheduled nominal moves at the time of sensor
-detection (slip is not measured). Move segments are capped at
-`min(3, interrupt_chunk_mm, max_move_chunk_mm)` mm. Sensor latency, 10 ms
-polling, and already-queued steps cause some overshoot -- this is not a
-hardware-immediate homing endstop, so place the switch upstream of any hard
-mechanical stop. Also ensure the sensor's `insert_gcode` does not start another
-load sequence.
-
-### Pre-tuned values in the included `lll.cfg`
-
-The included `lll.cfg` is not a bare minimum skeleton -- it is a pre-tuned
-working baseline. Key defaults:
-
-| Parameter | Value in `lll.cfg` | Meaning |
-|---|---:|---|
-| `feed_speed` | `32` | upper AUTO feed speed (mm/s; limits pressure spikes toward the toolhead) |
-| `min_feed_floor` | `10.0` | lower `HALL3` minimum so medium-to-high flows enter dynamic speed control earlier |
-| `lead_time` | `0.12` | scheduling lookahead time for planned buffer moves (seconds) |
-| `use_flush_callback_bang_bang` | `True` | modern printing path via Klipper's `motion_queuing` (parallel, no printhead pauses) |
-| `flush_callback_chunk_mm` | `45` | larger refill chunks for high throughput |
-| `interrupt_chunk_mm` | `3` | small safety sub-chunks so feeding stops quickly when `HALL2`/`HALL1` triggers |
-| `strict_print_start_guard` | `True` | blocks AUTO feed until real extrusion starts |
-| `high_flow_mm3s_threshold` | `24.0` | high-flow protection against under-feeding (mm^3/s) |
-| `buffer_debug_metrics` | `True` | logs diagnostic metrics to `klippy.log` (currently on for hardware testing) |
-
-### Debug switches
-
-| Parameter | Effect |
-|---|---|
-| `buffer_debug_events` | logs internal decisions and handler events to `klippy.log` |
-| `buffer_debug_metrics` | logs live measurements, sensor states, and timing to `klippy.log` |
-
-For everyday printing, only leave `buffer_debug_metrics` enabled when actively
-running hardware diagnostics.
-
-### High-flow note
-
-Current logic accounts for high volumetric flow rates. Above
-`high_flow_mm3s_threshold`, the middle zone keeps feeding proportionally even
-when linear extruder speed is below the classic `min_feed_floor`.
-
-Practical reason:
-
-- `24 mm^3/s` with `1.75 mm` filament is only ~`10 mm/s` linear speed.
-- On this reference setup, `min_feed_floor` is intentionally set to `10.0` so
-  around `24-30 mm^3/s` the buffer transitions smoothly out of the fixed `HALL3`
-  minimum into dynamic speed matching.
-- Without this rule, the buffer tends to run too bursty at high flow and can
-  under-feed.
+| Parameter | Internal Attribute | Type / Bounds | Effect |
+|---|---|---|---|
+| `CHUNK_MM` | `flush_callback_chunk_mm` | float (`> 0`) | Flush-callback chunk size (`mm`) |
+| `SPEED` | `feed_speed` | float (`> 0`) | Maximum `AUTO` feed speed (`mm/s`) |
+| `ACCEL` | `accel` | float (`> 0`) | Buffer stepper acceleration (`mm/s²`) |
+| `INTERRUPT_CHUNK_MM` | `interrupt_chunk_mm` | float (`> 0`) | Safety sub-chunk (`mm`; capped at `max_move_chunk_mm`) |
+| `LEAD_TIME` | `lead_time` | float (`> 0`) | Scheduling lookahead (`s`; warns outside `0.05..1.0 s`) |
+| `MAX_MOVE_CHUNK_MM` | `max_move_chunk_mm` | float (`> 0`) | Maximum single move chunk (`mm`; also caps `interrupt_chunk_mm` if needed) |
+| `FEED_SPEED_GAIN` | `feed_speed_gain` | float (`>= 1.0`) | Proportional gain in the middle zone |
+| `HALL3_DEMAND_GAIN` | `hall3_demand_gain` | float (`>= 1.0`) | Demand gain while `HALL3` is active with live extrusion |
+| `JAM_ACTION` | `jam_action` | string | G-Code command executed on `JAM` (runtime aliases `NONE` / `DISABLED` disable it) |
+| `MIN_FEED_FLOOR` | `min_feed_floor` | float (`> 0`) | Minimum feed floor (`mm/s`) |
+| `FILAMENT_DIAMETER` | `filament_diameter` | float (`> 0`) | Filament diameter for volumetric flow calculation (`mm`) |
+| `SENSOR_MESSAGES` | `buffer_sensor_messages` | `0` / `1` | Toggle normal HALL1/2/3 and entrance messages in the console |
+| `DEBUG_EVENTS` | `buffer_debug_events` | `0` / `1` | Toggle decision/event logging (`buffer_event[...]`) to `klippy.log` |
+| `DEBUG_METRICS` | `buffer_debug_metrics` | `0` / `1` | Toggle 1 Hz metric logging (`buffer_metrics: ...`) to `klippy.log` |
+| `STRICT_START_GUARD` | `strict_print_start_guard` | `0` / `1` | Block `AUTO` streaming at print start until real extrusion is seen |
+| `CRITICAL_GUARD_S` | `critical_action_guard_s` | float (`>= 0`) | Guard window after critical actions like print start/sync/flush (`s`) |
+| `CONSERVATIVE_MODE` | `buffer_conservative_mode` | `0` / `1` | Defensive mode (raises guard window to at least `0.75 s`) |
+| `HIGH_FLOW_MM3S` | `high_flow_mm3s_threshold` | float (`>= 0`) | Threshold for middle-zone high-flow carry (`mm³/s`) |
 
 ---
 
-## Normal Operation
+## Diagnostics, Status, and Logs
 
-### Normal printing
-
-In typical operation:
-
-1. Filament is loaded in the buffer.
-2. You start a print.
-3. The plugin briefly waits until real extruder movement begins.
-4. Only then does automatic buffer feeding engage.
-
-This prevents the buffer from feeding prematurely during heat-up or pre-print
-homing.
-
-### Loading filament
-
-The included macro is:
+### Quickest Health Check
 
 ```gcode
-LOAD_FILAMENT
+BUFFER_STATE_DUMP BUFFER=mellow
 ```
 
-Sequence:
+Prints the main `state`, all four sensors (`HALL3`/`HALL2`/`HALL1`/entrance), both buttons, `continuous_feed`, `pending_remaining`, `print_phase` (with `seen_extrusion` and `guard_left`), `jam_active`, `bang_bang_suspended`, `auto_off_by_user`, `synced_to_extruder`, `macro_state_saved`, `post_full_bias_clamp`, `benchmark_mode`, and active debug flags.
 
-1. The buffer feeds quickly up to just before the toolhead.
-2. The buffer fills until its sensor signal is reached.
-3. Buffer and extruder run briefly in sync so filament enters the hotend
-   cleanly.
+### Toggling Console Sensor Messages
 
-Important:
+The `HALL3 (leer): ausgeloest` and `freigegeben` messages report the two edges of the sensor signal as the buffer feeds. For quiet operation set `buffer_sensor_messages: False` under `[buffer_feeder mellow]` in `~/printer_data/config/lll.cfg`. Older copies without that key also default to `False` on `main`. Save and restart Klipper while idle.
 
-- That final synced phase is intentionally a special-purpose path.
-- During this phase, the toolhead / normal planner may visibly pause briefly.
-- That is expected for `LOAD_FILAMENT` and does not affect normal `AUTO`
-  printing.
-
-### Unloading filament
-
-```gcode
-UNLOAD_FILAMENT
-```
-
-This macro handles:
-
-- tip forming
-- optional tip cooling
-- synchronized retract with the extruder
-- retracting the rest of the filament back out through the buffer
-
-### Filling the buffer manually
-
-If filament is at the entrance and you want to pre-tension/fill the buffer:
-
-```gcode
-FORCE_BUFFER_FILL BUFFER=mellow
-```
-
-To abort:
-
-```gcode
-STOP_BUFFER_FILL BUFFER=mellow
-```
-
-### Resetting a jam
-
-If the buffer enters `JAM` state:
-
-```gcode
-CLEAR_JAM
-```
-
-or directly:
-
-```gcode
-BUFFER_CLEAR_JAM BUFFER=mellow
-```
-
----
-
-## Important GCode Commands
-
-### Everyday commands
-
-| Command | Purpose |
-|---|---|
-| `BUFFER_AUTO_ON BUFFER=mellow` | enable AUTO mode |
-| `BUFFER_AUTO_OFF BUFFER=mellow` | disable AUTO mode and clear lockouts |
-| `BUFFER_HALT BUFFER=mellow` | immediately stop the feeder |
-| `BUFFER_STATE_DUMP BUFFER=mellow` | print full internal state |
-| `BUFFER_WAIT_IDLE BUFFER=mellow` | wait until the buffer is completely idle |
-| `FORCE_BUFFER_FILL BUFFER=mellow` | manually grip and fill the buffer |
-| `STOP_BUFFER_FILL BUFFER=mellow` | abort active fill/grip operation |
-| `CLEAR_JAM` | clear JAM lockout via wrapper macro |
-
-### Direct motion
-
-| Command | Purpose |
-|---|---|
-| `BUFFER_FEED BUFFER=mellow DISTANCE=<mm> SPEED=<mm/s>` | feed filament forward |
-| `BUFFER_RETRACT BUFFER=mellow DISTANCE=<mm> SPEED=<mm/s>` | retract filament backward |
-
-Without `DISTANCE`, `BUFFER_FEED` runs continuously until stopped.
-
-### Load/unload building blocks
-
-Mostly meant for debugging or custom macros:
-
-| Command | Purpose |
-|---|---|
-| `BUFFER_LOAD_PHASE1 BUFFER=mellow` | fast feed up to just before the toolhead |
-| `BUFFER_LOAD_PHASE3 BUFFER=mellow` | buffer sensor phase during load |
-| `BUFFER_LOAD_SYNCED BUFFER=mellow EXTRUDER=extruder DISTANCE=<mm> SPEED=<mm/s>` | final synced extruder push with guaranteed UNSYNC/RESTORE |
-| `BUFFER_UNLOAD_PHASE3 BUFFER=mellow` | retract until entrance sensor clears |
-| `BUFFER_SYNC_TO_EXTRUDER BUFFER=mellow EXTRUDER=extruder` | bind buffer stepper to extruder |
-| `BUFFER_UNSYNC BUFFER=mellow` | unbind buffer stepper back to its own queue |
-
-Without `DISTANCE`/`SPEED`, `BUFFER_LOAD_SYNCED` uses the configured
-`load_slow_distance` and `load_slow_speed`. It adopts an active macro save
-slot if present and restores the original E mode even on error; without a slot,
-it saves/restores state itself. `EXTRUDER` must match the active extruder. A
-failed SAVE aborts before `M83`; a failed RESTORE keeps the slot available for
-`BUFFER_RESTORE_STATE`.
-
-### Sensors and buttons
-
-`buffer_sensor_messages: False` under `[buffer_feeder mellow]` silences
-normal HALL1, HALL2, HALL3 and entrance transitions. Warnings, JAM,
-runout and stops remain active. With console messages off, use
-`buffer_debug_events: True` to log transitions to the Klipper log.
+For live diagnostics choose **one** line. `1` shows transitions and `0` silences them until the next restart.
 
 ```gcode
 BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=1
 BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=0
 ```
 
-Buttons have an independent 10 ms debounce. Holding for 350 ms starts
-continuous motion until release. A single click causes no movement except
-during `MEASURE_LOAD_START`. A double click triggers a pulse after
-`triple_click_window` (default 1.5 s). Releasing the third click triggers
-only the burst. Feed bursts are disabled by default.
+- With `SENSOR_MESSAGES=1`, every debounced transition after the 2-second boot grace prints a status line (for example `Buffer [mellow] HALL3 (leer): ausgeloest` / `freigegeben`).
+- With `SENSOR_MESSAGES=0`, warnings, `HALL1 OVERFLOW`, `JAM`, `RUNOUT`, and stop messages remain **always** enabled; if `DEBUG_EVENTS=1` is also set, normal transitions are still logged to `klippy.log` as `buffer_event[sensor]`.
 
-HALL1 pauses fast loading. After 30 continuous seconds the load aborts and
-discards the remaining distance. Without a toolhead sensor, use the
-`LOAD_FILAMENT` macro. It explicitly enables distance mode with
-`ALLOW_DISTANCE=1`.
+### `HALL3` Diagnostics and Refill Semantics
 
-### Live runtime tuning
+A common surprise when bench-testing while idle: **an active `HALL3` (`hall_empty`) alone does NOT start feeding in the default `AUTO` path.** That is intentional:
 
-Main tuning command:
+- The buffer arm can rest at `HALL3` while the printer is idle or heating up.
+- `FeedSpeedController.compute_target_speed()` returns `0.0 mm/s` on `HALL3` until `velocity_tracker` is ready and measured extruder velocity is `> 0`.
+- In addition, the flush callback checks print-phase permission (`print_phase` must be `active` or `manual`; `starting`, `guarded`, `paused`, and `inactive` suppress submission).
+- Once the extruder actually extrudes, `hall3_refill_speed()` sets the target speed: `min(min_feed_floor, feed_speed)` below `min_feed_floor`, and `min(max(velocity * hall3_demand_gain, min_feed_floor), feed_speed)` above it.
+- Right after stopping on `HALL2`, a **post-full bias clamp** prevents surplus over-feeding in the middle zone and limits brief `HALL3` flicker (< `0.50 s`); once sustained `HALL3` demand resumes, a `1.00 s` recovery window uses smaller 3 mm chunks.
 
-```gcode
-BUFFER_SET
-```
+Practical verification steps:
 
-Called without arguments, it prints all current runtime values.
+1. Run `BUFFER_STATE_DUMP BUFFER=mellow` and inspect `state`, `hall_empty`, `print_phase`, `seen_extrusion`, and `guard_left`.
+2. Enable `BUFFER_SET BUFFER=mellow DEBUG_EVENTS=1 DEBUG_METRICS=1` and extrude briefly with a hot nozzle (`feed_on_manual_extrusion: True` permits `print_phase=manual`).
+3. Inspect `klippy.log` for `buffer_metrics:` (`ready=True`, `tracker_vel > 0`, `target_speed > 0`) or `buffer_event[flush_skip_*]` showing why a submit was skipped.
 
-Examples:
+### Status Fields for Macros
 
-```gcode
-BUFFER_SET DEBUG_EVENTS=1
-BUFFER_SET DEBUG_METRICS=1
-BUFFER_SET HIGH_FLOW_MM3S=30
-BUFFER_SET LEAD_TIME=0.10
-BUFFER_SET SPEED=75
-```
-
-Common `BUFFER_SET` parameters:
-
-| Parameter | Effect |
-|---|---|
-| `CHUNK_MM` | change `flush_callback_chunk_mm` |
-| `INTERRUPT_CHUNK_MM` | change safety sub-chunk size |
-| `SPEED` | change `feed_speed` |
-| `LEAD_TIME` | change `lead_time` |
-| `MAX_MOVE_CHUNK_MM` | change maximum move size |
-| `SENSOR_MESSAGES` | toggle normal sensor transitions in the console |
-| `DEBUG_EVENTS` | toggle event logging |
-| `DEBUG_METRICS` | toggle metric logging |
-| `STRICT_START_GUARD` | toggle print-start guard |
-| `CRITICAL_GUARD_S` | guard window after critical actions |
-| `CONSERVATIVE_MODE` | enable a more conservative test mode |
-| `HIGH_FLOW_MM3S` | change high-flow threshold |
-
-Note: `BUFFER_SET` changes are not saved across restarts. Once a value works
-well, copy it into `lll.cfg`.
-
----
-
-## Status and Logs
-
-### Quickest health check
-
-```gcode
-BUFFER_STATE_DUMP BUFFER=mellow
-```
-
-This gives the clearest overview of:
-
-- current state
-- sensor states
-- active guards
-- JAM / RUNOUT status
-- debug flags
-
-### Useful status fields for Jinja macros
-
-Accessed via:
-
-```jinja
-printer["buffer_feeder mellow"].<field>
-```
-
-Key fields:
+Accessed in Jinja templates via `printer["buffer_feeder mellow"].<field>`:
 
 | Field | Meaning |
 |---|---|
-| `state` | current main buffer state |
-| `hall_empty` | `HALL3` active |
-| `hall_full` | `HALL2` active |
-| `hall_overflow` | `HALL1` active |
-| `entrance_detected` | filament detected at entrance |
-| `continuous_feed` | buffer is currently feeding continuously |
-| `jam_active` | JAM lockout is active |
-| `bang_bang_suspended` | AUTO suspended while paused |
-| `print_phase` | `inactive`, `guarded`, `active`, or `paused` |
-| `critical_action_guard_remaining_s` | remaining time of a guard window |
-| `synced_to_extruder` | name of extruder if buffer is currently synced |
+| `state` | Main buffer state (`INIT`, `IDLE`, `INITIAL_GRIP`, `AUTO`, `MANUAL_FEED`, `MANUAL_RETRACT`, `LOAD_PHASE_1`, `LOAD_PHASE_3`, `UNLOAD_PHASE_3`, `OVERFLOW`, `RUNOUT`, `JAM`) |
+| `hall_empty` / `hall_full` / `hall_overflow` | Debounced state of `HALL3` / `HALL2` / `HALL1` |
+| `entrance_detected` | Filament detected at buffer entrance |
+| `feed_button_pressed` / `retract_button_pressed` | Current button states |
+| `continuous_feed` / `feed_direction` | Active feed/stream flag (`True`/`False`) and direction (`+1`/`-1`/`0`) |
+| `jam_active` / `fault_overflow` / `halt_requested` | Active fault and halt flags |
+| `bang_bang_suspended` | `AUTO` suspended while print is paused |
+| `print_phase` | `inactive`, `starting`, `guarded`, `active`, `paused`, or `manual` |
+| `print_extrusion_seen` | Whether real extrusion has been seen in the current print |
+| `critical_action_guard_remaining_s` / `critical_action_guard_reason` | Remaining duration and reason of an active guard window |
+| `extruder` / `synced_to_extruder` | Assigned extruder / currently synced extruder (`None` when unsynced) |
+| `benchmark_mode_active` / `benchmark_mode_left_s` | Benchmark mode status and remaining duration |
+| `macro_state_saved` | Whether a `buffer_feeder_op_<name>` G-Code state slot is currently saved |
+| `buffer_sensor_messages` / `buffer_debug_events` / `buffer_debug_metrics` | Active console/debug flags (plus all other status keys from `TUNING_PARAMETERS`) |
 
-### Logs for debugging
+### Debug Logs and Baseline Logfile
 
-There are two logging levels:
+- **`buffer_debug_events`** (`DEBUG_EVENTS=1`): Writes rate-limited decision events (`buffer_event[...]`) to `klippy.log` (`flush_submit`, `flush_skip_*`, `print_phase`, `guard_arm`, `high_flow_*`, `sensor`).
+- **`buffer_debug_metrics`** (`DEBUG_METRICS=1`): Writes 1 Hz telemetry (`buffer_metrics: ...`) with sensor states, `tracker_vel`, `flow`, `high_flow`, `target_speed`, `pending_remaining`, and `hall1_persist` to `klippy.log`.
+- **Dedicated baseline logfile (`~/printer_data/logs/buffer_baseline.log`, configurable via `baseline_log_path`):** While `BUFFER_BENCH_MODE ENABLE=1` is active (for example during `BUFFER_BASELINE_RUN`), buffer log lines are also mirrored into this file.
 
-1. `buffer_debug_events`
-   - decision logs (why a submit happened or was skipped)
-2. `buffer_debug_metrics`
-   - telemetry (sensor zones, extruder consumption, timing, high-flow status)
-
-Both write directly to `klippy.log`.
-
-Recommended workflow:
+Recommended debugging workflow:
 
 1. Reproduce the issue.
-2. Run `BUFFER_SET DEBUG_EVENTS=1`.
-3. Optionally also run `BUFFER_SET DEBUG_METRICS=1`.
-4. Repeat the test.
-5. Turn debug flags back off afterwards.
+2. Enable `BUFFER_SET BUFFER=mellow DEBUG_EVENTS=1` (and `DEBUG_METRICS=1` if needed).
+3. Repeat the test and save `klippy.log`.
+4. Turn debug flags back off (`DEBUG_EVENTS=0 DEBUG_METRICS=0`).
 
 ---
 
-## Troubleshooting
+## Faults and Troubleshooting
 
 ### Plugin Fails to Start Because of `motion_queuing`
 
-**What does this error mean in plain English?**
-To feed in parallel without pausing your toolhead, this plugin relies on
-Klipper's internal `motion_queuing` subsystem. If your Klipper build is too old
-or comes from a manufacturer fork that lacks it, Klipper will refuse to start.
-
-Check your exact error message to see which of the three cases applies:
+To feed in parallel without stalling your toolhead, this plugin relies on Klipper's internal `motion_queuing` subsystem. If your Klipper build is too old or comes from a fork without it, Klipper refuses to start. Check which of the three error messages applies:
 
 1. **`buffer_feeder requires Klipper's motion_queuing module` or `Unable to load module 'motion_queuing'` (most common)**
-   - **Cause:** `klippy/extras/motion_queuing.py` is missing from your Klipper
-     installation. This almost always happens on **outdated mainline Klipper**
-     (e.g. v0.12), **RatOS v2.1.x** (`Rat-OS/klipper`), **vendor Klipper
-     forks** (such as stock firmware on Creality, Qidi, Sovol, Elegoo, or older
-     BTT/Fly images), or older **Kalico** builds (up to `v2026.09.00`).
-   - **Fix:** Update Klipper to **recent official mainline Klipper**. This
-     plugin cannot start on closed vendor forks that omit `motion_queuing`, and
-     **Kalico** is not officially supported/tested (even newer builds from
-     `v2026.10.00` onward differ in module/import internals).
-
+   - The Klipper installation in use lacks `klippy/extras/motion_queuing.py`.
+   - Check the Klipper path and compatibility with your distribution before switching to a supported mainline Klipper build.
 2. **`buffer_feeder requires a newer motion_queuing API. Missing: ...`**
-   - **Cause:** `motion_queuing` exists, but it is an older revision missing
-     required methods (`allocate_trapq`, `lookup_trapq_append`,
-     `check_step_generation_scan_windows`, `note_mcu_movequeue_activity`).
+   - **Cause:** `motion_queuing` exists, but is missing required methods (`allocate_trapq`, `lookup_trapq_append`, `check_step_generation_scan_windows`, `note_mcu_movequeue_activity`).
    - **Fix:** Update mainline Klipper further.
-
 3. **`use_flush_callback_bang_bang requires Klipper's motion_queuing.register_flush_callback() API` (or `can_add_trapq=True`)**
-   - **Cause:** `motion_queuing` exists, but is slightly too old for the modern
-     flush-callback path enabled by `use_flush_callback_bang_bang: True` in
-     `lll.cfg`.
-   - **Fix:** Updating mainline Klipper is recommended. **Only in this 3rd
-     case**, you can temporarily test setting `use_flush_callback_bang_bang:
-     False` in `lll.cfg` (falls back to the older timer path; this does **not**
-     help with Case 1 or Case 2).
+   - **Cause:** `motion_queuing` exists, but is too old for the flush-callback path enabled by `use_flush_callback_bang_bang: True` in `lll.cfg`.
+   - **Fix:** Updating mainline Klipper is recommended. **Only in this 3rd case**, you can temporarily test `use_flush_callback_bang_bang: False` in `lll.cfg` (legacy reactor-timer path; does **not** help with Case 1 or Case 2).
 
-**Special Case: RatOS v2.1.x & Common Questions**
+**Special case: RatOS v2.1.x**
 
-- **Why doesn't a RatOS update fix this right now?** Even current **RatOS
-  v2.1.x** intentionally pins its own `Rat-OS/klipper` fork (`ratos/v2.1.x`,
-  Klipper `v0.12.0-402` plus custom `bed_mesh`/`gcode_macro` patches) without
-  `motion_queuing.py`.
-- **Can `motion_queuing.py` simply be copied into Klipper v0.12?** **No.**
-  `motion_queuing.py` is not a standalone extra; it is the core scheduler split
-  out in Klipper v0.13 and tightly coupled to `toolhead.py`, `stepper.py`,
-  `mcu.py`, and C `chelper` internals. Dropping the file into v0.12 will not
-  work.
-- **Should you manually swap mainline Klipper onto RatOS v2.1?** **Not
-  recommended.** RatOS config options (e.g. `split_delta_z = 0.001`,
-  `log_points = False` in `[bed_mesh]`) and RatOS extensions
-  (`ratos_hybrid_corexy`, `ratos_dual_carriage_extras`, `ratos_homing`,
-  `beacon_*`) target the RatOS v0.12 fork and may break on Klipper v0.13. If
-  you want to test mainline Klipper, use a separate SD card image
-  instead of modifying your live RatOS installation.
-- **Standard mainline Klipper printers (e.g. Voron 2.4):** You do **not** need
-  any RatOS patches — stay on unmodified mainline Klipper so Moonraker updates
-  stay clean.
+- RatOS v2.1.x intentionally pins its `Rat-OS/klipper` fork (`ratos/v2.1.x`, based on Klipper `v0.12.0` plus custom patches) without `motion_queuing.py`.
+- `motion_queuing.py` **cannot** simply be copied into Klipper v0.12 — it is the core scheduler split out in v0.13 and tightly coupled to `toolhead.py`, `stepper.py`, `mcu.py`, and C `chelper`.
+- Manually swapping mainline Klipper onto a live RatOS v2.1 install is **not recommended**, as RatOS config options and extensions can break (use a separate SD card image if you want to experiment).
+- Standard mainline printers (e.g. Voron 2.4) do not need RatOS patches — stay on unmodified mainline Klipper.
 
-**Quick check on your printer host (via SSH):**
+**Quick SSH check:**
 
 ```bash
 ls ~/klipper/klippy/extras/motion_queuing.py
@@ -790,66 +710,110 @@ grep -n "can_add_trapq" ~/klipper/klippy/extras/motion_queuing.py
 git -C ~/klipper log -1 --oneline
 ```
 
-When asking for help in an issue or chat, please include:
-- the **exact error message** shown in Mainsail/Fluidd
-- your `klippy.log`
-- the output of `git -C ~/klipper log -1 --oneline` (or whether you run vendor
-  firmware / Kalico)
+When reporting an issue, always include the exact error message, `klippy.log`, and the output of `git -C ~/klipper log -1 --oneline` (or note if you run vendor firmware / Kalico).
 
-### The printhead pauses during `LOAD_FILAMENT`
+### `JAM` Faults and Recovery
 
-This is expected in the load workflow.
+The plugin defines six `JAM` triggers (default action during prints: `jam_action: PAUSE`):
 
-Why:
+| JAM Kind | Trigger Condition | Typical Cause & Action |
+|---|---|---|
+| `CLOG` | `HALL2` active (without `HALL3`) for `>= jam_clog_dwell_time` (`60 s`) while extruder advances `>= jam_clog_extrude_min` (`30 mm`) | Clogged nozzle, grinding extruder, or a second parked buffer watching the same extruder. |
+| `SUPPLY` | `HALL3` active while feeding for `>= jam_supply_dwell_time` (`240 s` in `lll.cfg`), or under `auto_refill_mcu_stop` when feed surplus reaches `auto_refill_jam_surplus_mm` without hitting `HALL2` | Tangled/blocked spool, high PTFE friction, slipping buffer drive gear. |
+| `SAFETY_TIMEOUT` | `max_feed_time` (`180 s` in `lll.cfg`) reached in continuous feed without `HALL2` | Motor stall, empty spool, or limit too low for a very long initial Bowden fill. |
+| `SAFETY_DISTANCE` | `max_feed_distance` (`4000 mm` in `lll.cfg`) reached in continuous feed without `HALL2` | Slipping gear, kinked filament, or limit too low for your filament path. |
+| `LOAD_TIMEOUT` | `BUFFER_LOAD_PHASE3` hits `MAX_DISTANCE` (`load_buffer_max`, default `2000 mm`) without `HALL2` | Filament not reaching buffer or `HALL2` not triggering. |
+| `HALL2_STOP` | Only with `auto_refill_mcu_stop: True`: MCU endstop cycle error or `HALL2` active without MCU stop confirmation | Check wiring/MCU timing and save `klippy.log`. |
 
-- Phase 3 of `LOAD_FILAMENT` intentionally uses `BUFFER_SYNC_TO_EXTRUDER` and
-  then `BUFFER_UNSYNC`.
-- Switching trapqs requires Klipper to flush internally, which can look like a
-  short pause.
+**Recovering from a `JAM`:**
 
-The key distinction:
+1. Fix the mechanical cause (spool, PTFE path, nozzle).
+2. Run `CLEAR_JAM` (or `BUFFER_CLEAR_JAM BUFFER=mellow`) — or run `UNLOAD_FILAMENT` directly (unloading is allowed as a recovery path from `JAM` and clears recovery flags on success).
+3. If the print was paused by a `JAM`, calling `RESUME` also clears the `JAM` lockout and returns to `AUTO` when filament is present.
+4. For repeated false alarms, check the measurements and thresholds for `CLOG` and `SUPPLY`. `BUFFER_SET BUFFER=mellow JAM_ACTION=NONE` suppresses only the follow-up command (normally `PAUSE`). Detection and the feeder stop remain active. `BUFFER_SET BUFFER=mellow JAM_ACTION=PAUSE` restores the default action.
 
-- unwanted during normal `AUTO` printing
-- intentionally accepted during explicit `LOAD`/`UNLOAD`
+### `HALL1` Overflow and 30-Second Pause During Loading
 
-### The buffer feeds too early at print start
+- **During normal operation / `AUTO`:** `HALL1` together with `HALL2` enters `OVERFLOW` immediately and disables the motor. Standalone `HALL1` blocks new forward submits immediately and escalates to `OVERFLOW` after `hall1_persist_timeout` (default `2.0 s`).
+- **Recovery:** Forward commands and the Feed button are blocked; the **Retract button** and **`UNLOAD_FILAMENT`** remain allowed. Once `HALL1` clears, the `OVERFLOW` lockout releases automatically.
+- **Fast feed with `LOAD_FILAMENT`** pauses on `HALL1` and resumes with the remaining distance once clear. If `HALL1` stays active for about 30 seconds, the load aborts. Check the filament path. Calling `BUFFER_LOAD_PHASE1` directly with a toolhead sensor does not provide this pause.
 
-This is what `strict_print_start_guard` handles.
+### Filament Runout at Buffer Entrance
 
-Check:
+When `entrance_pin` reports no filament (outside active LOAD/UNLOAD/manual motion):
 
-- `strict_print_start_guard: True`
-- `print_phase` in `BUFFER_STATE_DUMP`
-- `buffer_debug_events`
+- **During a print with `runout_pause: False` (default — for printers with an external toolhead filament sensor):** The buffer continues for `runout_follow_mm` (default `100 mm`) of measured extrusion, then stops and enters `IDLE`.
+- **During a print with `runout_pause: True`:** Immediately halts, disables the stepper, enters `RUNOUT`, and triggers `PAUSE`. Re-inserting filament moves to `IDLE` with recovery armed (`runout_recovery_pending`); calling `RESUME` runs initial grip + fill automatically.
+- **Outside a print:** Stops the stepper and returns to `IDLE`.
 
-### The buffer does not keep up at high flow
+### Toolhead Sensor Errors and Distance Mode
 
-Check these parameters first:
+- **`Druckkopfsensor '...' konnte nicht geladen werden` at Klipper startup:** Verify `[filament_switch_sensor <name>]` with a valid `switch_pin` exists and matches `load_endstop_sensor:` exactly (or remove `load_endstop_sensor` if you do not use one).
+- **`LOAD: no load_endstop_sensor. Use LOAD_FILAMENT for distance mode.`:** You called `BUFFER_LOAD_FILAMENT` directly without a configured `load_endstop_sensor`. Use the `LOAD_FILAMENT` macro (or pass `ALLOW_DISTANCE=1` explicitly).
+- **Sensor fails to trigger on `LOAD` or fails to clear on `UNLOAD`:** Check `switch_pin` polarity, wiring, filament path, and `load_fast_distance` (110% cap) or `unload_sync_distance` (`SYNC_DIST`).
 
-- `feed_speed`
-- `min_feed_floor`
-- `feed_speed_gain`
-- `flush_callback_chunk_mm`
-- `interrupt_chunk_mm`
-- `high_flow_mm3s_threshold`
-- real mechanical friction and calibration
+### Other Common Issues
 
-With the current tuning, the region around `24 mm^3/s` and above is the most
-relevant.
+- **Printhead pauses briefly during `LOAD_FILAMENT` / `UNLOAD_FILAMENT`:** Expected. Switching trapqs (`BUFFER_SYNC_TO_EXTRUDER` / `BUFFER_UNSYNC`) requires Klipper to flush internally (`flush_step_generation`). This does not happen during normal `AUTO` printing.
+- **Buffer feeds too early or does not start immediately at print start:** `strict_print_start_guard: True` holds `AUTO` streaming in `print_phase=starting` until real extrusion begins. Check `print_phase` via `BUFFER_STATE_DUMP` and enable `DEBUG_EVENTS=1` if needed.
+- **Buffer cannot keep up at high flow:** Check `feed_speed`, `min_feed_floor`, `feed_speed_gain`, `hall3_demand_gain`, `flush_callback_chunk_mm`, `interrupt_chunk_mm`, `high_flow_mm3s_threshold`, and mechanical friction/calibration. Use `tools/buffer_baseline_suite.py` for systematic testing.
+- **Sensors appear inverted:** Check wiring, do not blindly flip the `^!` convention in `lll.cfg`, and test by moving the buffer arm through all zones with `BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=1` and `BUFFER_STATE_DUMP BUFFER=mellow`.
+- **`Exception in flush_handler`, `stepcompress ... Invalid sequence`, or `Timer too close`:** Save `klippy.log` **before** restarting Klipper! Look for the Python traceback directly above the shutdown plus markers such as `Exception in flush_handler`, `Invalid sequence`, and `Timer too close`.
+- **Sync or E-mode stuck after an aborted LOAD/UNLOAD:** Run `BUFFER_UNSYNC BUFFER=mellow`, `BUFFER_RESTORE_STATE BUFFER=mellow`, and `STOP_BUFFER_FILL BUFFER=mellow` if needed.
 
-### Automated baseline flow tests
+---
 
-A host tool is included in the repo:
+## 6-Module Architecture in `klipper_extras`
 
-`tools/buffer_baseline_suite.py`
+The extension is organized into six focused files under `klipper_extras/`. The four helper modules intentionally start with an underscore (`_`) so Klipper's `load_config_prefix` discovery skips them and loads only `buffer_feeder.py` as the `[buffer_feeder <name>]` entry point:
 
-It can:
+| Module | Responsibility |
+|---|---|
+| `klipper_extras/buffer_feeder.py` | Klipper entry point (`load_config_prefix`, `BufferFeeder`): lifecycle (`klippy:connect`/`ready`/`shutdown`), mux command registration (`register_mux_command`), 50 Hz `_main_tick` & 1 Hz `_jam_tick`, status export (`get_status`), and symlink package path resolution for Moonraker. |
+| `klipper_extras/_buffer_config.py` | State and timing constants (`STATE_*`, `Hall1Context`, `SubmitResult`), config parsing (`BufferConfigValues`), runtime defaults (`BufferRuntimeState`), all 18 `BUFFER_SET` parameters (`TUNING_PARAMETERS`, `apply_runtime_tuning`), and C API helper (`cartesian_stepper_args`). |
+| `klipper_extras/_buffer_motion.py` | Motion and speed-control layer: `ExtruderVelocityTracker`, `FeedSpeedController` (HALL3/middle zone, high-flow carry, post-full bias clamp), `AutoRefill` (optional MCU-local `HALL2` stop), `PendingStreamLifecycle`, `DisableCoordinator` (stepgen safety on motor disable / `M18`/`M84`), `SyncCoordinator` (own trapq vs. extruder sync), anchor planning, and `MotionMixin` (`_on_mcu_flush`, `_submit_move`, `_halt_motion`). |
+| `klipper_extras/_buffer_sensors.py` | Sensors, safety, and session watchdog: `HallSensorMonitor` (debouncing for Hall/entrance/buttons + gestures), `LoadEndstopMonitor` (distance tracking & 30 s HALL1 pause), `FaultManager` (`HALL1` policy, `OVERFLOW`, auto-ready checks), and `SessionWatchdogMixin` (`idle_timeout`, `print_phase`, `critical_action_guard`, park-full, idle watchdog). |
+| `klipper_extras/_buffer_workflows.py` | Operator workflows and diagnostics: `CleanupCoordinator` (`gcode_state_scope`, `sync_scope`, `full_reset_to_idle`, `clear_jam`), `ToolheadSensorWorkflow` (sensor-driven LOAD/UNLOAD), `BaselineLogfile` (`buffer_baseline.log`), and `WorkflowsMixin` (`BUFFER_STATE_DUMP`, `LOAD`/`UNLOAD`, `BENCH_MODE`, `BASELINE_RUN`). |
+| `klipper_extras/__init__.py` | Local Python package marker for tests and host tools (**intentionally not symlinked** into `klippy/extras/` by `install.sh` or `update.sh`). |
 
-- generate a complete multi-case G-code test file
-- step through multiple flow rates and tuning combinations automatically
-- analyze the resulting `klippy.log` into CSV/JSON summaries
+Data-flow summary:
 
-Generator example:
+- **Normal print path (`AUTO`):** Own `trapq` -> `ExtruderVelocityTracker` + `FeedSpeedController` -> `_on_mcu_flush` -> `_submit_move` without `flush_step_generation()`.
+- **Special path (`LOAD`/`UNLOAD`):** `CleanupCoordinator` saves G-Code state and `SyncCoordinator` temporarily binds to the extruder trapq via `BUFFER_SYNC_TO_EXTRUDER` (with guaranteed `BUFFER_UNSYNC` and state restoration even on errors).
+
+---
+
+## Tests, Tools, and Known Limits
+
+### Unit and Integration Tests with `pytest`
+
+The test suite lives in `tests/` (configured via `pytest.ini`) and runs without printer hardware using Klipper fakes (`tests/fakes_klipper.py`):
+
+```bash
+pytest
+# or compact:
+python3 -m pytest tests/ -q
+```
+
+It covers the state machine, HALL1/2/3 and entrance logic, button gestures, `BUFFER_SET` runtime tuning, flush-callback streaming, high-flow control, `AutoRefill`, toolhead sensor workflows, multi-buffer/extruder assignment, `LOAD`/`UNLOAD`/`BASELINE` workflows, cleanup guarantees, and (on Linux/POSIX) the full `update.sh` migration suite (`tests/test_update_migration.py`, automatically skipped on Windows).
+
+### Tools and Verification Scripts in `tools`
+
+| Tool | Environment | Purpose |
+|---|---|---|
+| `tools/buffer_baseline_suite.py` | Host (Python stdlib) | Generates multi-case baseline G-Code suites (`generate`) and analyzes `klippy.log` into CSV/JSON (`analyze`). |
+| `tools/migrate_update_config.py` | Printer host (Python 3) | Called by `update.sh`; migrates recognized legacy `lll.cfg` templates, unmodified standard macro bodies (`LOAD_FILAMENT`, `BUFFER_BASELINE_RUN`), and `moonraker.conf` with backups. |
+| `tools/run_timing_regressions.py` | Linux + GCC + `cffi`/`pytest` + clean Klipper checkout | Runs `pytest` plus `verify_disable_stepgen.py` and `verify_global_disable_stepgen.py` against real Klipper C libraries (`trapq`/`itersolve`/`steppersync`) (`--klipper-path`, pinned baseline commit; optional `--check-unguarded`). |
+| `tools/verify_disable_stepgen.py` / `tools/verify_global_disable_stepgen.py` | Linux + Klipper C | Component regressions for delayed step generation and global motor disable (`M18`/`M84`). |
+| `tools/verify_headless_workflows.py` | Linux + built Klipper Linux-process checkout | Headless Klippy regression with two file-output MCUs, real macros, reactor, motion queues, and C `stepcompress`. |
+| `tools/verify_hall2_host_reanchor.py` | Linux + Klipper C | Verifies host-side stop/restart re-anchoring against stock Klipper C. |
+| `tools/verify_hall2_mcu_stop.sh` / `tools/verify_hall2_mcu_stop.c` | Linux + GCC + Klipper firmware sources | Verifies the MCU-side `HALL2` endstop stop path against Klipper firmware C sources. |
+
+### Automated Baseline Tests with `buffer_baseline_suite.py`
+
+**Before running the generated file**, check travel limits, temperature and flow for your printer. The suite homes if needed, heats and extrudes. It turns `AUTO` off at the end. Tuning overrides such as `SPEED` and `FEED_SPEED_GAIN` may remain active. Check them with `BUFFER_SET BUFFER=mellow` afterwards. If you see `Restore unvollstaendig`, inspect `klippy.log` first.
+
+Example generating 24 cases
 
 ```bash
 python3 tools/buffer_baseline_suite.py generate \
@@ -861,27 +825,18 @@ python3 tools/buffer_baseline_suite.py generate \
   --durations 60
 ```
 
-Default outputs:
+Default generator outputs:
 
 - G-Code: `~/printer_data/gcodes/buffer_baseline_suite.gcode`
 - Manifest: `~/printer_data/config/buffer_baseline_suite_manifest.csv`
 
-The generated G-code invokes `BUFFER_BASELINE_RUN` per case and writes stable
-benchmark markers to `klippy.log`:
+Each case invokes `BUFFER_BASELINE_RUN` (including moving the buffer into the neutral sensor zone first) and logs stable markers (`BFX_SUITE_START/END`, `BFX_CASE_START/END`, `BFX_MEASURE_START/END`).
 
-- `BFX_SUITE_START` / `BFX_SUITE_END`
-- `BFX_CASE_START` / `BFX_CASE_END`
-- `BFX_MEASURE_START` / `BFX_MEASURE_END`
-
-Before each measurement run, `BUFFER_BASELINE_RUN` moves the buffer into a
-neutral sensor zone (not `HALL3`, not `HALL2`, not `HALL1`) and then starts the
-timed extrusion.
-
-Analysis example:
+Log analysis example:
 
 ```bash
 python3 tools/buffer_baseline_suite.py analyze \
-  --log ~/printer_data/logs/klippy_real.log
+  --log ~/printer_data/logs/klippy.log
 ```
 
 Default analysis outputs:
@@ -890,116 +845,27 @@ Default analysis outputs:
 - Samples: `~/printer_data/config/buffer_baseline_samples.csv`
 - JSON: `~/printer_data/config/buffer_baseline_summary.json`
 
-The summary shows, among other metrics:
+The summary reports `min_feed_floor` clamping, `target_speed` behavior, `HALL3`/`HALL2`/`HALL1` frequencies, high-flow share, and log errors (`Invalid sequence`, `Exception in flush_handler`, `Timer too close`, shutdowns, lost MCU communication). When `BFX_MEASURE_START`/`BFX_MEASURE_END` markers are present, only the measurement window is evaluated.
 
-- how often the buffer was clamped at `min_feed_floor`
-- whether `target_speed` rose visibly above the floor
-- `HALL3`/`HALL2`/`HALL1` frequencies
-- high-flow share
-- log errors such as `Invalid sequence`, `Exception in flush_handler`, and
-  `Timer too close`
+### Known Limits
 
-If the macro writes `BFX_MEASURE_START` / `BFX_MEASURE_END` markers, the tool
-evaluates only the measurement window and ignores the prep move.
-
-### "Exception in flush_handler" or "Invalid sequence"
-
-Save `klippy.log` before restarting Klipper.
-
-Look for:
-
-- `Exception in flush_handler`
-- `stepcompress ... Invalid sequence`
-- `Timer too close`
-- the Python traceback immediately above it
-
-The shutdown popup in Mainsail is usually only the end of the chain, not the
-root cause.
-
-### Sensors appear inverted
-
-Check first:
-
-- pin wiring
-- do not blindly change the `^!` convention in `lll.cfg`
-- run `BUFFER_STATE_DUMP BUFFER=mellow` while moving the buffer arm by hand
-
-### Jam detection is too sensitive
-
-Tune:
-
-- `jam_clog_dwell_time`
-- `jam_clog_extrude_min`
-- `jam_supply_dwell_time`
-
-Or disable completely:
-
-```ini
-jam_detection_enabled: 0
-```
-
----
-
-## Technical Appendix
-
-This section stays brief and explains only enough architecture to make the
-runtime behavior clear.
-
-### 1. Normal print path
-
-During normal printing:
-
-- the buffer uses its own trapq
-- the buffer runs in parallel with the toolhead
-- `SYNC_TO_EXTRUDER` is not used
-- `flush_step_generation()` is avoided so the toolhead is never stalled
-
-This is the default path with the included config.
-
-### 2. LOAD/UNLOAD special path
-
-During filament load and unload:
-
-- buffer and extruder are intentionally synced together
-- this gives cleaner mechanical grip for hotend feeding and tip forming
-- brief visible pauses of the normal print path are accepted here
-
-### 3. Print-start guard
-
-The plugin distinguishes between:
-
-- print formally running
-- real extrusion actually started
-- buffer allowed to start active feeding
-
-That is why `print_phase` and the start guard exist.
-
-### 4. High-flow correction
-
-The buffer uses both the Hall sensors and measured extruder consumption. This
-matters especially at higher flows where simple `HALL3` on/off switching reacts
-too late or too aggressively.
-
-### 5. Hard limits
-
-What this project does and does not do:
-
-- not an automatic filament changer / MMU for 1 toolhead (multi-buffer support
-  is built for 1 buffer per dedicated extruder, e.g. IDEX or toolchanger -- not
-  for automatic color changes on a single extruder)
-- no persistent automatic calibration
-- no encoder-based filament slip detection
-- depends on recent mainline Klipper APIs (`motion_queuing`)
+- **Not an MMU / automatic filament changer for 1 toolhead:** Multi-buffer support is built for 1 buffer per dedicated extruder (e.g. IDEX or toolchanger), not automatic multi-color changes on a single extruder.
+- **Mainline Klipper dependency:** Requires recent mainline Klipper with `motion_queuing` (`register_flush_callback(..., can_add_trapq=True)`). Older builds (v0.12), vendor forks, RatOS v2.1.x, and Kalico are not officially supported.
+- **No slip encoder / hardware stall detection:** All feed and distance calculations rely on scheduled nominal steps. On the toolhead switch sensor path, sensor latency, 10 ms polling, and already-queued steps produce slight overshoot — the switch is not a hardware-immediate homing endstop.
+- **No persistent auto-calibration:** `BUFFER_SET` changes are temporary (lost on restart); `rotation_distance`, `load_fast_distance`, `load_slow_distance`, and `unload_sync_distance` must be maintained in `lll.cfg`.
+- **Automated test scope:** `pytest` uses Python fakes without real MCUs; the Linux verification tools in `tools/` exercise real Klipper C code and headless Klippy, but do not simulate USB/UART serial transport, TMC driver behavior, real thermal dynamics, or mechanical filament slip.
 
 ---
 
 ## Flashing Firmware
 
-Short summary:
+> **Board setup only.** Use `./update.sh` for plugin updates. The DFU command includes `mass-erase` and erases the selected controller’s flash. Verify the board, target device and bootloader offset first.
 
-1. Flash the Katapult bootloader.
-2. Build Klipper firmware with the matching bootloader offset.
-3. Set `serial:` in `[mcu LLL_PLUS]` to your USB device path.
+Short summary for the Mellow LLL Plus board (STM32F072):
+
+1. Flash the Katapult bootloader over DFU.
+2. Build Klipper firmware with the matching bootloader offset and flash it via Katapult.
+3. Set `serial:` under `[mcu LLL_PLUS]` in `~/printer_data/config/lll.cfg` to your USB device path.
 
 Example:
 
@@ -1028,15 +894,10 @@ serial: /dev/serial/by-id/...
 
 ## Credits
 
-- Original config idea by
-  [@ss1gohan13](https://github.com/ss1gohan13)
-- Hardware and upstream foundation:
-  [Mellow 3D](https://github.com/mellow-3d) and
-  [Fly3DTeam](https://github.com/Fly3DTeam/Buffer)
-- Klipper pattern reference:
-  [Happy Hare](https://github.com/moggieuk/Happy-Hare)
-- Katapult:
-  [Arksine](https://github.com/Arksine)
+- Original config idea: [@ss1gohan13](https://github.com/ss1gohan13)
+- Hardware and upstream foundation: [Mellow 3D](https://github.com/mellow-3d) and [Fly3DTeam](https://github.com/Fly3DTeam/Buffer)
+- Klipper pattern reference: [Happy Hare](https://github.com/moggieuk/Happy-Hare)
+- Katapult: [Arksine](https://github.com/Arksine)
 - Klipper team
 
 ---
