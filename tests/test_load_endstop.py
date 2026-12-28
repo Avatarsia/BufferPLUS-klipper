@@ -327,7 +327,8 @@ def test_load_macro_uses_sensor_even_when_buffer_full(
         assert len(sensor_calls) == 1
     else:
         feeder.printer.lookup_object('extruder').heater.temperature = 250.
-        feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd())
+        assert 'ALLOW_DISTANCE=1' in commands[0]
+        feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd({'ALLOW_DISTANCE': 1}))
         scripts = [script for _, script in feeder.printer.lookup_object('gcode').scripts]
         assert ('BUFFER_LOAD_PHASE1 BUFFER=mellow' in scripts) is expect_phase1
         assert any(s.startswith('BUFFER_LOAD_PHASE3 BUFFER=mellow ') for s in scripts)

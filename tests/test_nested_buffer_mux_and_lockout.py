@@ -27,17 +27,42 @@ def set_sensor_active(feeder, sensor_name, active):
 # Codex HIGH — nested BUFFER_* calls carry BUFFER=<name>
 # ---------------------------------------------------------------------------
 
-def test_python_unload_nested_calls_include_buffer_mux_key(fake_printer, feeder):
+def test_python_unload_nested_calls_include_buffer_mux_key(fake_printer, feeder, monkeypatch):
     gcode = fake_printer.lookup_object("gcode")
     fake_printer.lookup_object("extruder").heater.temperature = 220.0
     feeder._startup_grace_done = True  # UNLOAD-Grace-Guard (Codex-Review 2026-07-13)
 
+    record_script = gcode.run_script_from_command
+    dispatched = []
+
+    def dispatch_nested(script):
+        record_script(script)
+        for line in script.splitlines():
+            if not line.startswith("BUFFER_"):
+                continue
+            command, *args = line.split()
+            params = dict(arg.split("=", 1) for arg in args)
+            matches = [entry for entry in gcode.mux_commands[command]
+                       if entry["mux_value"] == params.get(entry["mux_key"])]
+            assert len(matches) == 1, line
+            matches[0]["handler"](FakeGCmd(params))
+            dispatched.append((command, params))
+
+    monkeypatch.setattr(gcode, "run_script_from_command", dispatch_nested)
+    # Let the real Phase 3 handler finish immediately without a retract.
+    set_sensor_active(feeder, "entrance", False)
+    feeder._state = buffer_feeder.STATE_IDLE
+    own_trapq = feeder.trapq
     feeder.cmd_BUFFER_UNLOAD_FILAMENT(FakeGCmd())
 
-    nested_calls = [s for _, s in gcode.scripts if s.startswith("BUFFER_")]
-    for call in nested_calls:
-        assert "BUFFER=mellow" in call, (
-            "nested mux command missing BUFFER selector: %s" % call)
+    assert dispatched == [
+        ("BUFFER_SYNC_TO_EXTRUDER", {"BUFFER": "mellow", "EXTRUDER": "extruder"}),
+        ("BUFFER_UNLOAD_PHASE3", {"BUFFER": "mellow", "MAX_DISTANCE": "5000", "SPEED": "50"}),
+    ]
+    assert feeder.stepper.trapq_sets[-2] is fake_printer.lookup_object("extruder").trapq
+    assert feeder.stepper.last_trapq_set is own_trapq
+    assert feeder._stepper_synced_to is None
+    assert any("UNLOAD Phase 3: entrance clear" in msg for msg in gcode.info_messages)
 
 
 # ---------------------------------------------------------------------------

@@ -15,9 +15,9 @@ def set_sensor_active(feeder, sensor_name, active):
     ("hall_empty", "HALL3 (leer)"),
     ("entrance", "Filamentsensor am Buffer-Eingang"),
 ])
-def test_buffer_console_identifies_debounced_sensor_edges(fake_printer, feeder, sensor, label):
-    feeder._startup_grace_done = True
-    feeder._state = buffer_feeder.STATE_AUTO
+def test_buffer_console_identifies_debounced_sensor_edges(feeder_factory, sensor, label):
+    fake_printer, feeder = feeder_factory(values={"buffer_sensor_messages": True},
+                                          state=buffer_feeder.STATE_AUTO)
     messages = fake_printer.lookup_object("gcode").info_messages
     active_raw = not feeder._pin_polarity_flip[sensor]
     feeder._pin_raw_state[sensor] = not active_raw
@@ -35,6 +35,41 @@ def test_buffer_console_identifies_debounced_sensor_edges(fake_printer, feeder, 
         "BufferFeeder: Buffer [mellow] %s: ausgeloest" % label,
         "BufferFeeder: Buffer [mellow] %s: freigegeben" % label,
     ]
+
+
+@pytest.mark.parametrize("debug", [False, True])
+def test_sensor_messages_default_silent_and_runtime_disable(feeder_factory, caplog, debug):
+    printer, feeder = feeder_factory(values={"buffer_debug_events": debug}, grace_done=True)
+    assert not feeder.buffer_sensor_messages
+    messages = printer.lookup_object("gcode").info_messages
+    caplog.set_level("INFO")
+    for i, enabled in enumerate((None, 1, 0)):
+        if enabled is not None:
+            feeder.cmd_BUFFER_SET(FakeGCmd({"SENSOR_MESSAGES": enabled}))
+        messages.clear()
+        caplog.clear()
+        for offset, raw in ((0., True), (0.1, False)):
+            t = 10. + i + offset
+            feeder.sensors.on_pin_raw_change(t, "hall_empty", raw)
+            feeder._check_debounce(t + 0.06)
+            assert feeder.hall_empty is not raw
+        assert sum("HALL3 (leer)" in msg for msg in messages) == (2 if enabled else 0)
+        assert caplog.text.count("HALL3 (leer)") == (2 if enabled or debug else 0)
+
+
+def test_silent_entrance_edge_still_reports_and_pauses_runout(feeder_factory, monkeypatch):
+    printer, feeder = feeder_factory(values={"runout_pause": True}, state=buffer_feeder.STATE_AUTO)
+    feeder._print_running = True
+    feeder._pin_stable_state["entrance"] = feeder._pin_raw_state["entrance"] = True
+    scripts = []
+    monkeypatch.setattr(feeder, "_schedule_gcode_script", scripts.append)
+    feeder.sensors.on_pin_raw_change(1., "entrance", False)
+    feeder._check_debounce(1.1)
+    messages = printer.lookup_object("gcode").info_messages
+    assert any("Runout during print" in msg for msg in messages)
+    assert not any("Filamentsensor am Buffer-Eingang" in msg for msg in messages)
+    assert scripts == ["PAUSE"]
+    assert feeder._state == buffer_feeder.STATE_RUNOUT
 
 
 def test_check_debounce_dispatch_enters_overflow_when_hall1_stabilizes(fake_printer, feeder, monkeypatch):

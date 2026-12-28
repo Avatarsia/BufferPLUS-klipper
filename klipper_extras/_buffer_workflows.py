@@ -13,6 +13,7 @@ from ._buffer_config import (
 from ._buffer_sensors import LoadEndstopMonitor
 
 DEFAULT_BENCHMARK_MODE_S = 900.0
+LOAD_OVERFLOW_TIMEOUT = 30.
 
 
 class CleanupPolicy(Enum):
@@ -106,9 +107,8 @@ class CleanupCoordinator:
             owner._clear_recovery_flags()
         owner._runout_follow_active = False
         owner._runout_filament_ref = None
-        if options.full:
-            owner._measure_load_active = False
-            owner._measure_feeding = False
+        owner._measure_load_active = False
+        owner._measure_feeding = False
         owner._cooldown_deadline = None
         if options.full:
             owner._bang_bang_suspended = False
@@ -348,7 +348,7 @@ class ToolheadSensorWorkflow:
             if not self._present():
                 try:
                     overrun = o._load_to_endstop(gcmd, o.load_fast_distance, o.load_fast_speed,
-                        minimum_ratio=0., overflow_timeout=30.)
+                        minimum_ratio=0., overflow_timeout=LOAD_OVERFLOW_TIMEOUT)
                 except Exception as exc:
                     raise self._error('Ankunft nicht bestaetigt: %s; Filamentweg, switch_pin '
                                       'und load_fast_distance pruefen' % exc)
@@ -703,6 +703,12 @@ class WorkflowsMixin:
     cmd_BUFFER_RUN_BASELINE_help = cmd_BUFFER_BASELINE_RUN_help
 
     def cmd_BUFFER_BASELINE_RUN(self, gcmd):
+        # A generated baseline suite is itself a virtual SD job.
+        state = self._get_print_stats_state()
+        if state in ('printing', 'paused'):
+            sd = self.printer.lookup_object('virtual_sdcard', False)
+            if state == 'paused' or not sd or not sd.is_cmd_from_sd():
+                raise self._cmd_error("BUFFER_BASELINE_RUN: finish or cancel the print first")
         active = self._active_extruder_name()
         if active != self.extruder_name:
             raise self._cmd_error(
@@ -716,7 +722,8 @@ class WorkflowsMixin:
                    for axis, default in (('X', 160.), ('Y', 160.), ('Z', 200.)))
         chunk_e = gcmd.get_float('CHUNK_E', 100., above=0.)
         travel_f = gcmd.get_float('TRAVEL_F', 12000.)
-        diameter = gcmd.get_float('FILAMENT_DIAMETER', 1.75, above=0.)
+        default_diameter = gcmd.get_float('DEFAULT_FILAMENT_DIAMETER', 1.75, above=0.)
+        diameter = gcmd.get_float('FILAMENT_DIAMETER', default_diameter, above=0.)
         prep = (gcmd.get_float('PREP_CHUNK_MM', 5.), gcmd.get_float('PREP_SPEED', 15.),
                 gcmd.get_float('PREP_MAX_DISTANCE', 200.), gcmd.get_int('PREP_SETTLE_MS', 150))
         tail_duration = gcmd.get_float('TAIL_DURATION', 2.0)
@@ -735,6 +742,8 @@ class WorkflowsMixin:
                 'INTERRUPT_CHUNK_MM', 'CHUNK_MM', 'LEAD_TIME', 'FILAMENT_DIAMETER')
             if gcmd.get(key, None) is not None]
         prev_jam = self.jam_action
+        prev_print_running = self._print_running
+        prev_diameter = self.filament_diameter
         prev_gain = self.hall3_demand_gain
         prev_debug = (int(bool(self.buffer_debug_events)), int(bool(self.buffer_debug_metrics)))
 
@@ -751,6 +760,20 @@ class WorkflowsMixin:
 
         def restore(command):
             return lambda: self.printer.lookup_object('gcode').run_script_from_command(command)
+
+        def restore_runout_and_diameter():
+            self._print_running = prev_print_running
+            if gcmd.get('FILAMENT_DIAMETER', None) is not None:
+                self.filament_diameter = prev_diameter
+                self.velocity_tracker.set_filament_diameter(prev_diameter)
+
+        auto_pending = False
+
+        def stop_interrupted_auto():
+            if auto_pending:
+                # AUTO_OFF clears recovery flags. Preserve a new JAM or OVERFLOW.
+                self._full_reset_to_idle(label="BASELINE", sticky_auto_off=True,
+                                         preserve_lockout=True)
 
         run("SAVE_GCODE_STATE NAME=buffer_baseline_run")
         try:
@@ -778,6 +801,7 @@ class WorkflowsMixin:
             buffer_cmd("BUFFER_PREP_BASELINE",
                        "CHUNK_MM=%g SPEED=%g MAX_DISTANCE=%g SETTLE_MS=%d" % prep)
             buffer_cmd("BUFFER_STATE_DUMP")
+            auto_pending = True
             buffer_cmd("BUFFER_AUTO_ON_IF_READY")
             buffer_cmd("BUFFER_STATE_DUMP")
             buffer_cmd("BUFFER_BENCHMARK_MARK", "EVENT=MEASURE_START CASE_ID=%s" % case_id)
@@ -785,6 +809,7 @@ class WorkflowsMixin:
             run("M400")
             buffer_cmd("BUFFER_BENCHMARK_MARK", "EVENT=MEASURE_END CASE_ID=%s" % case_id)
             buffer_cmd("BUFFER_AUTO_OFF", "ABORT_WORKFLOW=0")
+            auto_pending = False
             if tail_duration > 0 and tail_e > 0.001:
                 extrude(tail_e)
             run("M400")
@@ -797,6 +822,8 @@ class WorkflowsMixin:
                 else restore("BUFFER_SET BUFFER=%s JAM_ACTION=%s" % (self.name, prev_jam or 'NONE')))
             # Best-effort: every restore runs and none masks the original error.
             if not self.cleanup.run_cleanup([
+                    stop_interrupted_auto,
+                    restore_runout_and_diameter,
                     jam_restore,
                     restore("BUFFER_SET BUFFER=%s HALL3_DEMAND_GAIN=%.3f" % (self.name, prev_gain)),
                     restore("BUFFER_SET BUFFER=%s DEBUG_EVENTS=%d DEBUG_METRICS=%d"
@@ -809,8 +836,7 @@ class WorkflowsMixin:
 
     # --- LOAD ---------------------------------------------------------------
 
-    def _ensure_hotend_heated(self, extruder_name, heat_to, temp_window):
-        """Heat if below both min_temp and Klipper's min_extrude_temp."""
+    def _min_extrude_temp(self, extruder_name):
         try:
             heater = self.printer.lookup_object(extruder_name).get_heater()
             min_extrude = float(heater.min_extrude_temp)
@@ -821,7 +847,11 @@ class WorkflowsMixin:
                 min_extrude = float(settings[extruder_name].get('min_extrude_temp', 170.))
             except Exception:
                 min_extrude = 170.
-        need = max(self.min_temp, min_extrude)
+        return min_extrude
+
+    def _ensure_hotend_heated(self, extruder_name, heat_to, temp_window):
+        """Heat to satisfy both min_temp and Klipper's min_extrude_temp."""
+        need = max(self.min_temp, self._min_extrude_temp(extruder_name))
         temp = self._hotend_temp(extruder_name)
         if temp >= need:
             return
@@ -835,7 +865,7 @@ class WorkflowsMixin:
             % (temp, need, target, wait_min, extruder_name, target, extruder_name, wait_min),
             from_command=True)
 
-    cmd_BUFFER_LOAD_FILAMENT_help = "LOAD_FILAMENT workflow. EXTRUDER= AUTO_HEAT_TARGET="
+    cmd_BUFFER_LOAD_FILAMENT_help = "LOAD_FILAMENT workflow. EXTRUDER= AUTO_HEAT_TARGET= ALLOW_DISTANCE=1"
 
     def cmd_BUFFER_LOAD_FILAMENT(self, gcmd):
         if self._load_endstop_sensor is not None:
@@ -844,6 +874,14 @@ class WorkflowsMixin:
         if extruder_name != self._active_extruder_name():
             raise self._cmd_error(
                 'LOAD: gewuenschten Extruder zuerst aktivieren: %s' % extruder_name)
+        if not gcmd.get_int('ALLOW_DISTANCE', 0, minval=0, maxval=1):
+            raise self._cmd_error('LOAD: no load_endstop_sensor. Use LOAD_FILAMENT for distance mode.')
+        if not self._startup_grace_done:
+            raise self._cmd_error('LOAD: sensors still settling, retry after startup')
+        if self._stepper_synced_to is not None:
+            raise self._cmd_error('LOAD: call BUFFER_UNSYNC first')
+        self._raise_if_jam()
+        self._check_phase_entry('LOAD', {STATE_IDLE, STATE_AUTO, STATE_RUNOUT, STATE_OVERFLOW})
         heat_to = gcmd.get_float('AUTO_HEAT_TARGET', 250., above=0.)
         temp_window = gcmd.get_float('TEMP_WINDOW', 5., minval=0.)
         self._ensure_hotend_heated(extruder_name, heat_to, temp_window)
@@ -878,6 +916,10 @@ class WorkflowsMixin:
     cmd_BUFFER_LOAD_PHASE1_help = "LOAD Phase 1 — feeder alone fast to toolhead. DISTANCE=mm"
 
     def cmd_BUFFER_LOAD_PHASE1(self, gcmd):
+        if self._stepper_synced_to is not None:
+            raise self._cmd_error(
+                "LOAD_PHASE1 rejected: buffer synced to '%s'; call BUFFER_UNSYNC first"
+                % self._stepper_synced_to)
         self._halt_requested = False  # ack any stale console HALT
         allowed = {STATE_IDLE, STATE_AUTO, STATE_RUNOUT, STATE_LOADING_PULL}
         if self._load_endstop_sensor is not None and self._load_endstop_present():
@@ -902,11 +944,13 @@ class WorkflowsMixin:
             return
         self._set_state(STATE_LOADING_PULL)
         self._enable_stepper()
-        self._submit_move(+distance, speed)
         try:
+            self._submit_move(+distance, speed)
             # Pause-and-resume on HALL1 instead of aborting.
             self._wait_for_move_done_resume_on_overflow(gcmd)
         except Exception:
+            self.pending_stream.discard_overflow_resume(clear_interrupted_state=True)
+            self._halt_motion()
             # Release only our own phase state; never stomp JAM/OVERFLOW.
             if self._state == STATE_LOADING_PULL:
                 self._set_state(STATE_IDLE)
@@ -1176,7 +1220,6 @@ class WorkflowsMixin:
         final_retract = positive('TIP_FINAL_RETRACT', 50.0)
         final_speed = positive('TIP_FINAL_SPEED', 50.0)
         cooling = gcmd.get_int('USE_COOLING_MOVE', 1, minval=0, maxval=1)
-        # 170, not 150: later G1 E retracts need min_extrude_temp (Issue #48).
         cool_temp = positive('COOL_TEMP', 170.0)
         cool_max = gcmd.get_float('COOL_TEMP_MAX', cool_temp + 10.0, above=cool_temp)
         sync_dist = positive('SYNC_DIST', self.unload_sync_distance)
@@ -1185,6 +1228,14 @@ class WorkflowsMixin:
         heat_to = positive('AUTO_HEAT_TARGET', 250.0)
         temp_window = gcmd.get_float('TEMP_WINDOW', 5.0, minval=0.)
         extruder_name = self._selected_extruder(gcmd)
+        if cooling:
+            # Post-cooling G1 E retracts still require the selected extruder.
+            if not math.isfinite(cool_temp) or not math.isfinite(cool_max):
+                raise self._cmd_error("UNLOAD: cooling temperatures must be finite")
+            minimum = self._min_extrude_temp(extruder_name)
+            cool_temp = max(cool_temp, minimum)
+            if cool_max <= cool_temp:
+                cool_max = cool_temp + 10.
         self._ensure_hotend_heated(extruder_name, heat_to, temp_window)
 
         run = self._run_command
@@ -1199,10 +1250,10 @@ class WorkflowsMixin:
                 if tip_moves:
                     run("\n".join(tip_moves))
                 if cooling:  # hardens the tip so it passes the extruder gears
-                    run("M118 UNLOAD Cooling-Move: heize runter auf %d C\n"
-                        "SET_HEATER_TEMPERATURE HEATER=%s TARGET=%d\n"
-                        "TEMPERATURE_WAIT SENSOR=%s MAXIMUM=%d"
-                        % (cool_temp, extruder_name, cool_temp, extruder_name, cool_max))
+                    run("M118 UNLOAD Cooling-Move: heize runter auf %g C\n"
+                        "SET_HEATER_TEMPERATURE HEATER=%s TARGET=%.15g\n"
+                        "TEMPERATURE_WAIT SENSOR=%s MINIMUM=%.15g MAXIMUM=%.15g"
+                        % (cool_temp, extruder_name, cool_temp, extruder_name, minimum, cool_max))
                 run("G1 E-%g F%d\nG1 E-%g F%d\nM400" % (
                     final_retract, int(final_speed * 60), sync_dist, int(fast_speed * 60)))
             run("BUFFER_UNLOAD_PHASE3 BUFFER=%s MAX_DISTANCE=%g SPEED=%g"
@@ -1212,6 +1263,8 @@ class WorkflowsMixin:
     cmd_BUFFER_UNLOAD_PHASE3_help = "UNLOAD Phase 3 — chunked retract until entrance free"
 
     def cmd_BUFFER_UNLOAD_PHASE3(self, gcmd):
+        if self._stepper_synced_to is not None:
+            raise self._cmd_error("UNLOAD_PHASE3 rejected: call BUFFER_UNSYNC first")
         self._halt_requested = False
         self._raise_if_locked_out(gcmd, direction=-1)
         self._check_phase_entry('UNLOAD_PHASE3', {
@@ -1224,12 +1277,11 @@ class WorkflowsMixin:
         self._set_state(STATE_UNLOADING)
         self._enable_stepper()
         retracted = 0.0
-        overshoot = True
-        while retracted < max_distance:
+        while True:
             self._raise_if_locked_out(gcmd, direction=-1)  # only HALT aborts
-            if not self.entrance_detected:
+            overshoot = self.entrance_detected
+            if not overshoot:
                 self._respond("UNLOAD Phase 3: entrance clear after %.0f mm" % retracted)
-                overshoot = False
                 break
             # Clip the last chunk: MAX_DISTANCE is a hard cap.
             chunk = min(nominal_chunk, max_distance - retracted)

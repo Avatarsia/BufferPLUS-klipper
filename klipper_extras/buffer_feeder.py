@@ -1,7 +1,15 @@
 """buffer_feeder.py — Klipper extension for the Mellow LLL Plus Filament Buffer."""
 import inspect
 import logging
+import os
 import stepper
+
+# Moonraker updates the checkout without rerunning install.sh. Resolve private
+# modules beside the real entry point even when only its symlink is installed.
+if os.path.islink(__file__):
+    __path__ = [os.path.dirname(os.path.realpath(__file__))]
+    __spec__.submodule_search_locations = __path__
+    __package__ = __name__
 
 from ._buffer_config import (
     ANCHOR_NUDGE_MM, BUSY_PHASE_STATES, BUTTON_FEED, BUTTON_RETRACT, CLICK_DOUBLE, CLICK_SINGLE,
@@ -9,7 +17,8 @@ from ._buffer_config import (
     MAX_T0_LOOKAHEAD_S, REPRIME_GAP_S, STABLE_DROP_GRACE, STATE_AUTO, STATE_IDLE, STATE_INIT,
     STATE_INITIAL_GRIP, STATE_JAM, STATE_LOADING_PULL, STATE_LOADING_PUSH, STATE_MANUAL_FEED,
     STATE_MANUAL_RETRACT, STATE_OVERFLOW, STATE_RUNOUT, STATE_UNLOADING, BufferConfigValues,
-    BufferRuntimeState, CleanupOptions, Hall1Context, SubmitResult, apply_runtime_tuning, tuning_status)
+    BufferRuntimeState, CleanupOptions, Hall1Context, SubmitResult, apply_runtime_tuning,
+    cartesian_stepper_args, tuning_status)
 from ._buffer_motion import (
     HIGH_FLOW_CARRY_GRACE_S, HIGH_FLOW_EXIT_HYSTERESIS_MM3S, POST_FULL_H3_DWELL_S,
     POST_FULL_RECOVERY_CHUNK_MM, POST_FULL_RECOVERY_S, AutoRefill, ExtruderVelocityTracker,
@@ -17,7 +26,7 @@ from ._buffer_motion import (
     SyncCoordinator)
 from ._buffer_sensors import FaultManager, HallSensorMonitor, SessionWatchdogMixin
 from ._buffer_workflows import (
-    DEFAULT_BENCHMARK_MODE_S, BaselineLogfile, CleanupCoordinator, CleanupPolicy,
+    DEFAULT_BENCHMARK_MODE_S, LOAD_OVERFLOW_TIMEOUT, BaselineLogfile, CleanupCoordinator, CleanupPolicy,
     ToolheadSensorWorkflow, WorkflowsMixin)
 
 _sensor_prop = lambda name: property(lambda self: getattr(self.sensors, name))
@@ -72,7 +81,7 @@ class BufferFeeder(MotionMixin, SessionWatchdogMixin, WorkflowsMixin):
     cmd_BUFFER_SET_help = (
         "Live-tune buffer parameters (no restart/persistence): CHUNK_MM, SPEED, ACCEL, "
         "INTERRUPT_CHUNK_MM, LEAD_TIME, MAX_MOVE_CHUNK_MM, FEED_SPEED_GAIN, HALL3_DEMAND_GAIN, "
-        "MIN_FEED_FLOOR, FILAMENT_DIAMETER, DEBUG_EVENTS, DEBUG_METRICS, STRICT_START_GUARD, "
+        "MIN_FEED_FLOOR, FILAMENT_DIAMETER, SENSOR_MESSAGES, DEBUG_EVENTS, DEBUG_METRICS, STRICT_START_GUARD, "
         "CRITICAL_GUARD_S, CONSERVATIVE_MODE, HIGH_FLOW_MM3S, JAM_ACTION.")
 
     for _s in ('hall_empty', 'hall_full', 'hall_overflow', 'entrance_detected',
@@ -118,7 +127,8 @@ class BufferFeeder(MotionMixin, SessionWatchdogMixin, WorkflowsMixin):
         self.motion_queuing, self.trapq, self.trapq_append = (
             self.sync.motion_queuing, self.sync.trapq, self.sync.trapq_append)
         self.stepper = stepper.PrinterStepper(config, units_in_radians=False)
-        self.stepper.setup_itersolve('cartesian_stepper_alloc', b'x')
+        self.stepper.setup_itersolve('cartesian_stepper_alloc',
+                                     *cartesian_stepper_args(*stepper.chelper.get_ffi()))
         self.stepper.set_trapq(self.trapq)
         self.motion_queuing.check_step_generation_scan_windows()
         self.sensors = HallSensorMonitor(self, config)
@@ -127,7 +137,7 @@ class BufferFeeder(MotionMixin, SessionWatchdogMixin, WorkflowsMixin):
         self.fault, self.cleanup = FaultManager(self), CleanupCoordinator(self)
         self.velocity_tracker = ExtruderVelocityTracker(
             owner=self, printer=self.printer, extruder_name=self.extruder_name,
-            sample_interval=0.025, window_size=0.3, filament_diameter=self.filament_diameter)
+            sample_interval=MAIN_TICK_INTERVAL, window_size=0.3, filament_diameter=self.filament_diameter)
         for ev, cb in (('klippy:connect', self._handle_connect), ('klippy:ready', self._handle_ready),
                        ('klippy:shutdown', self._handle_shutdown)):
             self.printer.register_event_handler(ev, cb)
@@ -394,6 +404,7 @@ class BufferFeeder(MotionMixin, SessionWatchdogMixin, WorkflowsMixin):
     def _wait_motion(self, gcmd=None, direction=+1, allow_overflow=False,
                      wait_overflow=False, wait_busy=False, allow_lockout=False):
         interval = 0.1 if wait_overflow else 0.05
+        overflow_since = None
         while (self._move_in_flight() or self._pending_remaining_mm > 0
                or (wait_overflow and (self.hall_overflow or self._state == STATE_OVERFLOW))
                or (wait_busy and self._state in BUSY_PHASE_STATES)):
@@ -401,7 +412,18 @@ class BufferFeeder(MotionMixin, SessionWatchdogMixin, WorkflowsMixin):
                     else (self._halt_requested or self._jam_active or self._state == STATE_JAM) if wait_overflow
                     else self._abort_signalled()):
                 break
-            self.reactor.pause(self.reactor.monotonic() + interval)
+            now = self.reactor.monotonic()
+            if wait_overflow and (self.hall_overflow or self._state == STATE_OVERFLOW):
+                # Rapid release/retrigger can fall between two wait polls.
+                if self._hall1_active_since is not None:
+                    overflow_since = self._hall1_active_since
+                elif overflow_since is None:
+                    overflow_since = now
+                if now - overflow_since >= LOAD_OVERFLOW_TIMEOUT:
+                    raise self._cmd_error("LOAD_PHASE1: HALL1 active for 30 seconds, load aborted")
+            else:
+                overflow_since = None
+            self.reactor.pause(now + interval)
         if allow_lockout:
             if self._halt_requested:
                 self._halt_requested = False

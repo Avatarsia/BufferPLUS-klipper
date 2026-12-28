@@ -29,6 +29,16 @@ CLICK_SINGLE, CLICK_DOUBLE, CLICK_TRIPLE = 1, 2, 3
 BUTTON_FEED, BUTTON_RETRACT = "feed", "retract"
 
 
+def cartesian_stepper_args(ffi, lib):
+    """Klipper f7e0207c replaced the axis character with a direction vector."""
+    args = ffi.typeof(lib.cartesian_stepper_alloc).args
+    if len(args) == 1:
+        return (b'x',)
+    if len(args) == 3:
+        return (1., 0., 0.)
+    raise ValueError("Unsupported Klipper cartesian_stepper_alloc signature: %s" % (args,))
+
+
 class Hall1Context(Enum):
     SENSOR_CALLBACK = "sensor_callback"
     MAIN_TICK = "main_tick"
@@ -128,6 +138,7 @@ TUNING_PARAMETERS = (
     _P("JAM_ACTION", "jam_action", "PAUSE", (), "string", status_key="jam_action"),
     _P("MIN_FEED_FLOOR", "min_feed_floor", 15.0, unit="mm/s"),
     _P("FILAMENT_DIAMETER", "filament_diameter", 1.75, unit="mm"),
+    _flag("SENSOR_MESSAGES", "buffer_sensor_messages", False, _GAP),
     _flag("DEBUG_EVENTS", "buffer_debug_events", False, _GAP),
     _flag("DEBUG_METRICS", "buffer_debug_metrics", False),
     _flag("STRICT_START_GUARD", "strict_print_start_guard", True),

@@ -94,3 +94,30 @@ werden danach wie bisher gelesen. Dies aendert keine Timing-Policy.
 
 Diese Checks pruefen Komponenten und Callbacks, nicht physische Mechanik,
 TMC/UART oder reales Host-/MCU-Transport-Timing.
+
+## Druckende und Wiederanlauf (#73, 28.12.2026)
+
+Der erste Bericht enthielt keinen exakten Shutdown-Text. Die
+[September-Diagnose](2026-09-26-timer-too-close.md) und der Oktober-Befund
+oben belegen einen veralteten Schaltauftrag nach dem Abschalten. Die
+Reproduktion deckt die lokale und die globale Abschaltung ab. Ob der
+erste Abbruch dieselbe Ursache hatte, bleibt ohne sein Sitzungslog offen.
+
+Zusatzpruefung mit Klipper `ce7002bedf37` und `57330fa0a5b9` unter Linux
+(Build und venv siehe Kopf von `tools/verify_headless_workflows.py`).
+
+```bash
+python tools/verify_headless_workflows.py /pfad/zu/klipper
+```
+
+Nach LOAD und UNLOAD druckt Klippy von virtueller SD-Karte. Der Test
+prueft echte Stepperpositionsaenderungen im Druck, den Parkversuch bei
+Druckende und HALL2. Nach 300 und insgesamt 7200 simulierten Sekunden
+blieben Position und letzter Bewegungszeitpunkt unveraendert. Der Motor
+war abgeschaltet. Der anschliessende 5-mm-Vorschub erzeugte 2495 Schritte.
+Zeit und Sensorsignale sind simuliert. Ein Test am Drucker steht aus.
+
+Bei erneutem Abbruch vor dem naechsten Update die vollstaendige
+`klippy.log` mit `Starting Klippy`, Config, letztem Buffer-Ereignis,
+MCU und Shutdown sichern. Dazu die Commit-IDs von Plugin und Klipper
+aus derselben Installation erfassen. Das Update kann das Log rotieren.

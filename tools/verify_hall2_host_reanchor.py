@@ -18,7 +18,8 @@ def verify(ffi, lib, serialqueue, manager, trapq):
     lib.steppersync_set_time(steppersync, 0., frequency)
     stepcompress = lib.syncemitter_get_stepcompress(emitter)
     lib.stepcompress_fill(stepcompress, 0, 1200, 1, 2)
-    kinematics = lib.cartesian_stepper_alloc(b'x')
+    from klipper_extras._buffer_config import cartesian_stepper_args
+    kinematics = lib.cartesian_stepper_alloc(*cartesian_stepper_args(ffi, lib))
     lib.itersolve_set_trapq(kinematics, trapq, step_distance)
     lib.syncemitter_set_stepper_kinematics(emitter, kinematics)
 

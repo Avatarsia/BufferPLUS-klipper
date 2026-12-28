@@ -295,8 +295,8 @@ class FakePrinterStepper:
         self.itersolve = None
         self.mcu = FakeMCU()
 
-    def setup_itersolve(self, alloc_name, axis):
-        self.itersolve = (alloc_name, axis)
+    def setup_itersolve(self, alloc_name, *args):
+        self.itersolve = (alloc_name, *args)
 
     def set_trapq(self, trapq):
         self.trapq = trapq

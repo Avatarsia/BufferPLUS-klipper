@@ -191,7 +191,8 @@ def test_load_macro_routes_selected_buffer_and_heater(monkeypatch, sensor, overr
     assert 'BUFFER=mellow' not in commands[0]
     if override:
         assert 'EXTRUDER=extruder' in commands[0]
-    gcmd_params = {'AUTO_HEAT_TARGET': 250., 'TEMP_WINDOW': 5.}
+    assert 'ALLOW_DISTANCE=1' in commands[0]
+    gcmd_params = {'AUTO_HEAT_TARGET': 250., 'TEMP_WINDOW': 5., 'ALLOW_DISTANCE': 1}
     if override:
         gcmd_params['EXTRUDER'] = target
     if sensor:

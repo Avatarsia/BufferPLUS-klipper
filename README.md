@@ -114,6 +114,7 @@ Du brauchst:
 - den Mellow LLL Plus Buffer mit angeschlossenem Stepper und Sensoren
 - in `printer.cfg` mindestens:
   - `[pause_resume]` (damit Klipper bei Fehlern/Runout pausieren kann)
+  - `[respond]` fuer die `M118`-Meldungen der Lade- und Entladeablaeufe
   - `[extruder]`
   - `max_extrude_only_distance` gross genug fuer deine Buffer-Makros
 
@@ -148,8 +149,7 @@ git clone https://github.com/Avatarsia/BufferPLUS-klipper.git
 cd BufferPLUS-klipper
 ```
 
-Wenn du einen bestimmten Entwicklungsstand testen willst, checke danach
-den gewuenschten Branch aus.
+Neue Installationen und Updates verwenden `main`.
 
 ### 2. Installer ausfuehren
 
@@ -257,8 +257,7 @@ verwenden standardmaessig den konfigurierten Extruder. Ein explizites
 nicht. Workflows mit `G1 E` lehnen einen abweichenden aktiven Extruder
 vor dem Heizen und Foerdern ab. Es erfolgt keine automatische Tool-Auswahl.
 
-Die Diagnose-Macros `BUFFER_BASELINE_RUN` und die Boot-Statusmeldung in
-der Beispielconfig beziehen sich weiterhin auf `mellow`.
+`BUFFER_BASELINE_RUN` akzeptiert ebenfalls `BUFFER=` und verwendet standardmaessig `mellow`.
 
 Migrationshinweis fuer eigene Macros: Der interne GCode-State-Slot heisst
 jetzt `buffer_feeder_op_<Buffername>` statt `buffer_feeder_op`, z. B.
@@ -270,18 +269,26 @@ auch den zugehoerigen Recovery-Status.
 
 ### Update-Hinweis
 
-Es gibt zwei Wege:
+**Einmaliger Wechsel auf `main`** nach Druckende bei stillstehendem Drucker.
+Das alte Skript kopiert die Beispielkonfiguration auch nach einem Pull.
+Lade deshalb zuerst das neue Skript und starte es dann im Installationsordner.
 
-- `./install.sh`
-  - interaktiv
-  - zeigt Unterschiede bei `lll.cfg`
-  - besser fuer normale Anwender
-- `./update.sh`
-  - nicht interaktiv
-  - zieht Git-Updates und ueberschreibt `lll.cfg`
-  - rollt standardmaessig `klippy.log` vor dem Klipper-Neustart ueber
-    Moonraker
-  - eher fuer Entwickler oder bewusstes Testen
+```bash
+cd ~/BufferPLUS-klipper && git pull --ff-only && ./update.sh
+```
+
+Der Updater wechselt von den frueheren Projektbranches auf `main`, richtet
+`origin/main` ein und startet Klipper neu. Bei lokalen Git-Aenderungen oder
+abweichender Historie bricht er ab. Eigene Pins und Kalibrierwerte in der
+Druckerkonfiguration bleiben erhalten. Vor dem Austausch bekannter alter
+Vorlagen wird eine Sicherung angelegt. Auch bei geaenderten Pins werden
+unveraenderte Standardmakros fuer LOAD und BASELINE aktualisiert.
+Bei selbst geaenderten Makros die Warnung
+beachten und insbesondere `LOAD_FILAMENT` und `BUFFER_BASELINE_RUN` mit der
+Vorlage abgleichen. Der interaktive Installer `./install.sh` zeigt Unterschiede.
+
+Danach reicht `./update.sh`. Das Skript rotiert vor dem Neustart standardmaessig
+`klippy.log` ueber Moonraker. `git branch --show-current` muss `main` ergeben.
 
 Falls du das Log-Rollover fuer einen Lauf nicht willst, kannst du es
 abschalten:
@@ -298,9 +305,11 @@ MOONRAKER_URL=http://127.0.0.1:7125 ./update.sh
 
 ### Moonraker Auto-Update
 
-Wenn du den `update_manager` manuell eintragen willst, achte darauf,
-dass `primary_branch` zu dem Branch passt, den du wirklich benutzen
-moechtest.
+Das Skript aktualisiert den Eintrag in `moonraker.conf` und legt vorher ein
+Backup an. Bei separater Datei den Pfad mit `MOONRAKER_CONF` angeben.
+Nach einer Aenderung Moonraker neu starten. Klipper laedt die privaten Module
+direkt neben dem Ziel des `buffer_feeder.py`-Symlinks. Ein reines Git-Update
+braucht dafuer keine neuen Links und kein `install_script`.
 
 Beispiel:
 
@@ -309,7 +318,7 @@ Beispiel:
 type: git_repo
 path: ~/BufferPLUS-klipper
 origin: https://github.com/Avatarsia/BufferPLUS-klipper.git
-primary_branch: <dein-branch>
+primary_branch: main
 is_system_service: False
 managed_services: klipper
 ```
@@ -565,6 +574,29 @@ ohne Slot sichert er den Zustand selbst. EXTRUDER muss der aktive Extruder sein.
 Ein fehlgeschlagenes SAVE bricht vor M83 ab; fehlgeschlagenes RESTORE behaelt
 den Slot fuer `BUFFER_RESTORE_STATE`.
 
+### Sensoren und Taster
+
+`buffer_sensor_messages: False` in `[buffer_feeder mellow]` unterdrueckt die
+normalen HALL1-, HALL2-, HALL3- und Entrance-Wechsel in der Konsole.
+Warnungen, JAM, Runout und Stopps bleiben aktiv. Bei ausgeschalteter Ausgabe
+schreibt `buffer_debug_events: True` die Wechsel ins Klipper-Log.
+
+```gcode
+BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=1
+BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=0
+```
+
+Die Taster werden getrennt von den HALL-Sensoren mit 10 ms entprellt.
+Ab 350 ms Halten laeuft der Motor bis zum Loslassen. Ein kurzer Klick bewegt
+kein Filament, ausser beim Messen mit `MEASURE_LOAD_START`. Ein Doppelklick
+loest nach `triple_click_window` (Standard 1,5 s) einen Puls aus. Der dritte
+Klick loest beim Loslassen nur den Burst aus. Der Feed-Burst ist ab Werk aus.
+
+Beim Schnellladen pausiert HALL1 den Vorschub. Bleibt HALL1 30 Sekunden
+aktiv, bricht der Vorgang ab und der Restweg wird verworfen. Ohne
+Druckkopfsensor das Makro `LOAD_FILAMENT` benutzen. Es gibt den Distanzmodus
+explizit mit `ALLOW_DISTANCE=1` frei.
+
 ### Laufzeit-Tuning
 
 Wichtiger Sammelbefehl:
@@ -594,6 +626,7 @@ Wichtige `BUFFER_SET`-Parameter:
 | `SPEED` | `feed_speed` aendern |
 | `LEAD_TIME` | `lead_time` aendern |
 | `MAX_MOVE_CHUNK_MM` | maximale Move-Groesse aendern |
+| `SENSOR_MESSAGES` | normale Sensorwechsel in der Konsole an/aus |
 | `DEBUG_EVENTS` | Ereignis-Logs an/aus |
 | `DEBUG_METRICS` | Metrik-Logs an/aus |
 | `STRICT_START_GUARD` | Druckstart-Schutz an/aus |

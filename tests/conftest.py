@@ -19,6 +19,9 @@ from helpers import FakeGCmd, build_feeder, set_sensor_active
 if "stepper" not in sys.modules:
     fake_stepper = types.ModuleType("stepper")
     fake_stepper.PrinterStepper = FakePrinterStepper
+    fake_stepper.chelper = types.SimpleNamespace(get_ffi=lambda: (
+        types.SimpleNamespace(typeof=lambda fn: types.SimpleNamespace(args=('char',))),
+        types.SimpleNamespace(cartesian_stepper_alloc=object())))
     sys.modules["stepper"] = fake_stepper
 
 

@@ -250,10 +250,11 @@ def test_healthy_streaming_no_perf_regression():
     # Healthy streaming setup:
     # - mcu_now = 5.00
     # - _last_move_end_time = 5.50 (chunk in flight, > mcu_now)
+    # - enable floor = 5.80, deliberately later than the active move end.
     # - was_primed=True, no reprime needed.
     feeder.reactor.now = 5.00
     feeder._last_move_end_time = 5.50  # > mcu_now → NOT stale
-    feeder._last_enable_schedule_time = 5.30
+    feeder._last_enable_schedule_time = 5.80
     feeder._stepcompress_primed = True
     feeder._current_move = {
         'end_time': 5.50, 'direction': 1.0,
@@ -268,9 +269,7 @@ def test_healthy_streaming_no_perf_regression():
     assert own, "expected streaming submit"
     t0 = own[0][1]
 
-    # P7-66 expects: t0 == _last_move_end_time (abuttment). en-Floor
-    # is dropped because healthy streaming + was_primed=True +
-    # not need_reprime + NOT stale_anchor.
+    # Applying the enable floor here would insert a 300 ms gap.
     assert t0 == pytest.approx(5.50, abs=0.001), (
         "P7-72 regression: healthy streaming should abutt at "
         "_last_move_end_time=5.50, got t0=%.3f. en-Floor active in "

@@ -130,6 +130,7 @@ You need:
 - the Mellow LLL Plus buffer with stepper and Hall/entrance sensors wired up
 - in `printer.cfg`, at minimum:
   - `[pause_resume]` (so Klipper can pause on jams or filament runout)
+  - `[respond]` for the `M118` messages in load and unload workflows
   - `[extruder]`
   - `max_extrude_only_distance` large enough for your load/unload macros
 
@@ -162,7 +163,7 @@ git clone https://github.com/Avatarsia/BufferPLUS-klipper.git
 cd BufferPLUS-klipper
 ```
 
-If you want to test a specific branch, check out that branch afterwards.
+New installations and updates use `main`.
 
 ### 2. Run the installer
 
@@ -287,8 +288,7 @@ only applies to that single command and does not change the AUTO assignment.
 Workflows that issue `G1 E` reject a mismatched active extruder before heating
 or feeding; there is no automatic tool switching.
 
-The diagnostic `BUFFER_BASELINE_RUN` macro and the boot status message in the
-example config still target `mellow`.
+`BUFFER_BASELINE_RUN` also accepts `BUFFER=` and defaults to `mellow`.
 
 Migration note for custom macros: the internal GCode state slot is now named
 `buffer_feeder_op_<buffer_name>` instead of `buffer_feeder_op` (for example
@@ -299,17 +299,25 @@ Migration note for custom macros: the internal GCode state slot is now named
 
 ### Updating
 
-There are two scripts:
+**One-time migration to `main`** while the printer is idle. The old updater
+copies the example config even after pulling a newer script. Fetch the new
+script before running it in the installation directory.
 
-- `./install.sh`
-  - interactive
-  - shows diffs if your `lll.cfg` was edited
-  - recommended for normal users
-- `./update.sh`
-  - non-interactive
-  - pulls git updates and overwrites `lll.cfg`
-  - rotates `klippy.log` via Moonraker before restarting Klipper by default
-  - intended for developers or deliberate testing
+```bash
+cd ~/BufferPLUS-klipper && git pull --ff-only && ./update.sh
+```
+
+The updater switches legacy project branches to `main`, tracks `origin/main`
+and restarts Klipper. It stops on local Git changes or diverging history.
+It preserves custom printer pins and calibration and backs up recognized
+old templates before replacing them. Unmodified LOAD and BASELINE macro bodies
+are upgraded even when the pins have changed. If you see a warning about custom
+macros, compare `LOAD_FILAMENT` and `BUFFER_BASELINE_RUN` with the template.
+The interactive installer `./install.sh` shows differences.
+
+For later updates run `./update.sh`. This rotates `klippy.log` via Moonraker
+before restarting Klipper by default. Verify `git branch --show-current`
+prints `main`.
 
 To skip log rollover for one run:
 
@@ -325,8 +333,10 @@ MOONRAKER_URL=http://127.0.0.1:7125 ./update.sh
 
 ### Moonraker Auto-Update
 
-If you want to add `update_manager` manually to `moonraker.conf`, make sure
-`primary_branch` matches the branch you actually want to track.
+The updater backs up and adjusts the BufferPLUS entry in `moonraker.conf`.
+Set `MOONRAKER_CONF` for a separate file. Restart Moonraker after a change.
+Klipper loads private modules alongside the target of the `buffer_feeder.py`
+symlink, so a Git update needs no new links or `install_script`.
 
 Example:
 
@@ -335,7 +345,7 @@ Example:
 type: git_repo
 path: ~/BufferPLUS-klipper
 origin: https://github.com/Avatarsia/BufferPLUS-klipper.git
-primary_branch: <your-branch>
+primary_branch: main
 is_system_service: False
 managed_services: klipper
 ```
@@ -587,6 +597,29 @@ it saves/restores state itself. `EXTRUDER` must match the active extruder. A
 failed SAVE aborts before `M83`; a failed RESTORE keeps the slot available for
 `BUFFER_RESTORE_STATE`.
 
+### Sensors and buttons
+
+`buffer_sensor_messages: False` under `[buffer_feeder mellow]` silences
+normal HALL1, HALL2, HALL3 and entrance transitions. Warnings, JAM,
+runout and stops remain active. With console messages off, use
+`buffer_debug_events: True` to log transitions to the Klipper log.
+
+```gcode
+BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=1
+BUFFER_SET BUFFER=mellow SENSOR_MESSAGES=0
+```
+
+Buttons have an independent 10 ms debounce. Holding for 350 ms starts
+continuous motion until release. A single click causes no movement except
+during `MEASURE_LOAD_START`. A double click triggers a pulse after
+`triple_click_window` (default 1.5 s). Releasing the third click triggers
+only the burst. Feed bursts are disabled by default.
+
+HALL1 pauses fast loading. After 30 continuous seconds the load aborts and
+discards the remaining distance. Without a toolhead sensor, use the
+`LOAD_FILAMENT` macro. It explicitly enables distance mode with
+`ALLOW_DISTANCE=1`.
+
 ### Live runtime tuning
 
 Main tuning command:
@@ -616,6 +649,7 @@ Common `BUFFER_SET` parameters:
 | `SPEED` | change `feed_speed` |
 | `LEAD_TIME` | change `lead_time` |
 | `MAX_MOVE_CHUNK_MM` | change maximum move size |
+| `SENSOR_MESSAGES` | toggle normal sensor transitions in the console |
 | `DEBUG_EVENTS` | toggle event logging |
 | `DEBUG_METRICS` | toggle metric logging |
 | `STRICT_START_GUARD` | toggle print-start guard |

@@ -5,7 +5,7 @@ Klipper-Python-Extension fuer den Mellow LLL Plus Filament Buffer. Refactor-Ordn
 ## Projekt-Identitaet
 
 - **Repository:** `Avatarsia/BufferPLUS-klipper` (Fork von `ThaatGuy-COTS/BufferPLUS-klipper`)
-- **Hauptbranch:** `refactor/cleanup-all-phases`
+- **Hauptbranch:** `main`
 - **Funktion:** Buffer-Feeder laeuft auf eigener Move-Queue, fuettert waehrend des Drucks parallel nach
 - **Beispielkonfig:** `lll.cfg` (mitgeliefert, primaere Benutzerkonfig)
 
@@ -48,7 +48,7 @@ LLL-Plus-Buffer-refactor/
 2. `pytest tests/` gruen
 3. `install.sh` auf Test-Drucker oder via `twin-printer/` simulieren
 4. Codex-Review via `/codex-review`
-5. Commit + Push auf eigene Branch, PR an `refactor/cleanup-all-phases`
+5. Commit + Push auf eigene Branch, PR an `main`
 6. Erst nach Multi-Round-Verifikation merge
 
 ## Bekannte Themen

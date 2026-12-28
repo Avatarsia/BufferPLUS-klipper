@@ -8,6 +8,8 @@ from ._buffer_config import (
     STATE_JAM, STATE_LOADING_PULL, STATE_LOADING_PUSH, STATE_MANUAL_FEED,
     STATE_MANUAL_RETRACT, STATE_OVERFLOW, STATE_RUNOUT, STATE_UNLOADING, Hall1Context)
 
+BUTTON_DEBOUNCE_S = 0.010
+BUTTON_HOLD_S = 0.350
 SENSOR_CONSOLE_LABELS = {
     'hall_overflow': 'HALL1 (Ueberfuellung)', 'hall_full': 'HALL2 (voll)',
     'hall_empty': 'HALL3 (leer)', 'entrance': 'Filamentsensor am Buffer-Eingang'}
@@ -102,6 +104,8 @@ class HallSensorMonitor:
         self._pin_change_time, self._click_settle_timer = dk(pins, 0.0), dk(btns, None)
         self._click_count, self._last_click_time = dk(btns, 0), dk(btns, 0.0)
         self._button_held, self._pending_click_msg = dk(btns, False), dk(btns, None)
+        self._button_press_time, self._click_origin_state = dk(btns, None), dk(btns, None)
+        self._button_hold_started = dk(btns, False)
         buttons = self.printer.load_object(config, 'buttons')
         for name in pins:
             self.register_pin(buttons, config, name + '_pin', name)
@@ -114,8 +118,9 @@ class HallSensorMonitor:
             self._pin_raw_state[name], self._pin_change_time[name] = raw_state, eventtime
 
     def check_debounce(self, eventtime):
-        threshold = self.owner.hall_debounce_ms / 1000.0
         for name, raw in self._pin_raw_state.items():
+            threshold = (BUTTON_DEBOUNCE_S if name in ('feed_button', 'retract_button')
+                         else self.owner.hall_debounce_ms / 1000.0)
             if (self._pin_stable_state[name] != raw
                     and (eventtime - self._pin_change_time[name]) >= threshold):
                 self._pin_stable_state[name] = raw
@@ -123,7 +128,12 @@ class HallSensorMonitor:
                 label = SENSOR_CONSOLE_LABELS.get(name)
                 if label and self.owner._startup_grace_done:
                     state = 'ausgeloest' if self.semantic_state(name) else 'freigegeben'
-                    self.owner._respond("Buffer [%s] %s: %s" % (self.owner.name, label, state))
+                    if self.owner.buffer_sensor_messages:
+                        self.owner._respond("Buffer [%s] %s: %s" % (self.owner.name, label, state))
+                    else:
+                        self.owner._debug_event('sensor', "Buffer [%s] %s: %s",
+                                                self.owner.name, label, state, min_interval=0)
+        self.check_button_holds(eventtime)
 
     def semantic_state(self, name):
         raw = self._pin_stable_state[name]
@@ -214,6 +224,40 @@ class HallSensorMonitor:
             self.on_button_press(button_name, eventtime)
         elif was_held:
             self.on_button_release(button_name, eventtime)
+
+    def cancel_gesture(self, button_name):
+        self._click_count[button_name] = 0
+        self._click_origin_state[button_name] = None
+        self._pending_click_msg[button_name] = None
+        self._button_press_time[button_name] = None
+        self._button_hold_started[button_name] = False
+
+    def cancel_pending_gestures(self):
+        for button in (BUTTON_FEED, BUTTON_RETRACT):
+            self.cancel_gesture(button)
+
+    def button_blocked(self, button_name):
+        o = self.owner
+        if button_name == BUTTON_RETRACT and o._state == STATE_OVERFLOW:
+            return False
+        return o._state in _BUTTON_BLOCK_HINTS or (button_name == BUTTON_FEED and o.hall_overflow)
+
+    def gesture_allowed(self, button_name):
+        o = self.owner
+        return (not o._jam_active and not self.button_blocked(button_name)
+                and o._stepper_synced_to is None and not o._halt_requested and not o._measure_load_active
+                and o._state == self._click_origin_state[button_name])
+
+    def check_button_holds(self, eventtime):
+        for button, start in self._button_press_time.items():
+            if start is None or eventtime - start < BUTTON_HOLD_S:
+                continue
+            allowed = self.gesture_allowed(button)
+            self.cancel_gesture(button)
+            if allowed:
+                self._button_hold_started[button] = True
+                self.owner._action_manual_start(button)
+
     def ensure_click_settle_timer(self, button_name):
         if self._click_settle_timer[button_name] is None:
             cb = lambda et, b=button_name: self.click_settle_fire(b, et)
@@ -224,6 +268,17 @@ class HallSensorMonitor:
         self.reactor.update_timer(self._click_settle_timer[button_name],
                                   self.reactor.monotonic() + self.owner.triple_click_window)
     def click_settle_fire(self, button_name, eventtime):
+        if self._button_press_time[button_name] is not None:
+            return eventtime + BUTTON_DEBOUNCE_S
+        count = self._click_count[button_name]
+        if count:
+            allowed = self.gesture_allowed(button_name)
+            self.cancel_gesture(button_name)
+            if allowed and count == CLICK_DOUBLE:
+                self.owner._halt_motion()
+                self.owner._action_manual_pulse(button_name)
+            elif allowed and count == CLICK_SINGLE:
+                self._pending_click_msg[button_name] = "%s: short click - no action" % button_name
         msg, self._pending_click_msg[button_name] = self._pending_click_msg[button_name], None
         if msg is not None:
             self.owner._respond(msg)
@@ -231,10 +286,9 @@ class HallSensorMonitor:
 
     def on_button_press(self, button_name, eventtime):
         o = self.owner
-        retract_override = (button_name == BUTTON_RETRACT and o._state != STATE_JAM
-                            and (o._state == STATE_OVERFLOW or o.hall_overflow))
         hint = _BUTTON_BLOCK_HINTS.get(o._state)
-        if not retract_override and (hint is not None or o.hall_overflow):
+        if self.button_blocked(button_name):
+            self.cancel_gesture(button_name)
             msg = ("Button ignored — state=%s%s" % (o._state, hint) if hint is not None else
                    "Button ignored — HALL1 overflow physically active "
                    "(retract button still works to recover)")
@@ -251,29 +305,44 @@ class HallSensorMonitor:
                 o._set_state(STATE_MANUAL_FEED)
                 o._respond("MEASURE_LOAD: feeder running — click again to stop")
             return
-        in_win = (eventtime - self._last_click_time[button_name]) <= o.triple_click_window
-        cnt = (self._click_count[button_name] + 1) if in_win else 1
-        self._click_count[button_name], self._last_click_time[button_name] = cnt, eventtime
-        if cnt == CLICK_SINGLE:
-            o._action_manual_start(button_name)
-            return
-        o._continuous_feed = False
-        o._halt_motion()
-        if cnt == CLICK_DOUBLE:
-            o._action_manual_pulse(button_name)
-        elif cnt >= CLICK_TRIPLE:
-            self._click_count[button_name] = 0
-            (o._action_manual_start if button_name == BUTTON_FEED and not o.feed_burst_enabled
-             else o._action_burst)(button_name)
+        if (not self._click_count[button_name]
+                or eventtime - self._last_click_time[button_name] > o.triple_click_window):
+            self.cancel_gesture(button_name)
+            self._click_origin_state[button_name] = o._state
+        if self.gesture_allowed(button_name):
+            self._button_press_time[button_name] = eventtime
+        else:
+            self.cancel_gesture(button_name)
 
     def on_button_release(self, button_name, eventtime):
         o = self.owner
-        if (o._continuous_feed and not o._measure_load_active
-                and o._continuous_feed_direction == (+1 if button_name == BUTTON_FEED else -1)):
-            o._continuous_feed = False
-            o._halt_motion()
-            if o._state in (STATE_MANUAL_FEED, STATE_MANUAL_RETRACT):
-                o._start_cooldown()
+        if self._button_hold_started[button_name]:
+            self._button_hold_started[button_name] = False
+            if (o._continuous_feed and not o._measure_load_active
+                    and o._continuous_feed_direction == (+1 if button_name == BUTTON_FEED else -1)):
+                o._halt_motion()
+                if o._state in (STATE_MANUAL_FEED, STATE_MANUAL_RETRACT):
+                    o._start_cooldown()
+            return
+        if self._button_press_time[button_name] is None:
+            return
+        self._button_press_time[button_name] = None
+        self._last_click_time[button_name] = eventtime
+        self._click_count[button_name] += 1
+        if self._click_count[button_name] == CLICK_TRIPLE:
+            allowed = self.gesture_allowed(button_name)
+            self.cancel_gesture(button_name)
+            if not allowed:
+                return
+            if button_name == BUTTON_FEED and not o.feed_burst_enabled:
+                self.set_pending_click_msg(button_name, "feed: Triple-Burst disabled - no action")
+            else:
+                o._halt_motion()
+                o._action_burst(button_name)
+            return
+        self.ensure_click_settle_timer(button_name)
+        self.reactor.update_timer(self._click_settle_timer[button_name],
+                                  eventtime + o.triple_click_window)
 
 
 class FaultManager:

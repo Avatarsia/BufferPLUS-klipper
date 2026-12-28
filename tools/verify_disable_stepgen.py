@@ -49,7 +49,7 @@ def run_case(feeder_module, delayed):
         lib.steppersync_set_time(ss, 0., 48e6)
         sc = lib.syncemitter_get_stepcompress(se)
         lib.stepcompress_fill(sc, 0, 1200, 1, 2)
-        sk = lib.cartesian_stepper_alloc(b'x')
+        sk = lib.cartesian_stepper_alloc(*feeder_module.cartesian_stepper_args(ffi, lib))
         lib.itersolve_set_trapq(sk, tq, 18.86 / (3200 * 50 / 17))
         lib.syncemitter_set_stepper_kinematics(se, sk)
         lib.trapq_append(tq, 10., 0., .025, 0., 0., 0., 0.,

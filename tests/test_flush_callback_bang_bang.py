@@ -23,8 +23,6 @@ truly race-free at the MCU level.
 """
 
 
-import pytest
-
 from helpers import build_feeder
 from fakes_klipper import FakeConfig, FakePrinter
 from klipper_extras import buffer_feeder
@@ -53,7 +51,7 @@ def make_feeder(values=None):
     set_sensor_active(feeder, 'hall_empty', False)
     fake_ext = printer.objects['extruder']
     t = 0.0
-    for _ in range(12):
+    for _ in range(13):
         fake_ext.last_position = t * 15.0
         feeder.velocity_tracker.tick(t)
         t += 0.025
@@ -116,36 +114,36 @@ def test_flush_submits_when_hall3_active_and_state_auto():
     assert feeder._continuous_feed is True
 
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed Bang-Bang hall_full=no-submit semantic. "
-           "Streaming now continues with target_speed = 0.5 * extruder_"
-           "velocity (SpeedModulator).")
 def test_flush_no_submit_when_hall_full():
     printer, feeder = make_feeder()
     motion_q = printer.lookup_object('motion_queuing')
-    set_sensor_active(feeder, 'hall_full', True)
 
+    # Positive control: neutral demand with the same ready tracker submits.
+    feeder.reactor.now = 4.0
+    appends_before = len(motion_q.append_calls)
+    motion_q.trigger_flush(flush_time=4.0, step_gen_time=4.05)
+    assert any(c[0] is feeder.trapq for c in motion_q.append_calls[appends_before:])
+
+    set_sensor_active(feeder, 'hall_full', True)
+    feeder.reactor.now = 5.0
+    assert feeder._last_move_end_time < feeder.reactor.now
     appends_before = len(motion_q.append_calls)
     motion_q.trigger_flush(flush_time=5.0, step_gen_time=5.05)
-
-    new_appends = motion_q.append_calls[appends_before:]
-    own_appends = [c for c in new_appends if c[0] is feeder.trapq]
-    assert not own_appends
+    assert not any(c[0] is feeder.trapq for c in motion_q.append_calls[appends_before:])
 
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed Bang-Bang cycle (no hall_full -> "
-           "_continuous_feed=False reset). _continuous_feed stays True "
-           "structurally; only target_speed is modulated.")
 def test_flush_clears_continuous_feed_when_hall_full():
     printer, feeder = make_feeder()
     motion_q = printer.lookup_object('motion_queuing')
     feeder._continuous_feed = True
+    feeder._continuous_feed_direction = 1
     set_sensor_active(feeder, 'hall_full', True)
 
+    feeder.reactor.now = 5.0
     motion_q.trigger_flush(flush_time=5.0, step_gen_time=5.05)
 
     assert feeder._continuous_feed is False
+    assert feeder._continuous_feed_direction == 0
 
 
 def test_flush_no_submit_when_state_idle():

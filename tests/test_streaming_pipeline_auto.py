@@ -99,7 +99,7 @@ def make_feeder(values=None):
     set_sensor_active(feeder, 'hall_empty', False)
     fake_ext = printer.objects['extruder']
     t = 0.0
-    for _ in range(12):
+    for _ in range(13):
         fake_ext.last_position = t * 15.0
         feeder.velocity_tracker.tick(t)
         t += 0.025
@@ -311,50 +311,31 @@ def test_streaming_safety_gates(gate):
         assert not own, "Lookahead lief in STATE_MANUAL_FEED — verboten"
 
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed hard-stop on HALL2 in _on_mcu_flush. "
-           "Streaming continues with target_speed = 0.5 * extruder_"
-           "velocity (SpeedModulator slow-down, nicht stop). "
-           "_continuous_feed / _pending_remaining_mm bleiben "
-           "strukturell aktiv — Speed-Modulation per Sub-Chunk via "
-           "_tick_pending_chunk (C-cont T8).")
 def test_streaming_stops_on_hall_full():
-    """Wenn HALL2 (full) während Streaming aktiv wird, muss
-    _continuous_feed sofort auf False fallen UND _pending_remaining_-
-    mm gecleared werden. Der bereits in flight befindliche Chunk darf
-    auslaufen, aber kein neuer wird submitted — auch nicht via
-    Lookahead, und auch keine bereits gequeued-pending sub-chunks."""
+    """HALL2 ends demand on flush and cancels forward chunks on tick."""
     printer, feeder = make_feeder()
     motion_q = printer.lookup_object('motion_queuing')
-    set_sensor_active(feeder, 'hall_full', True)  # full → stop
-
+    set_sensor_active(feeder, 'hall_full', True)
     feeder.reactor.now = 5.00
     feeder._continuous_feed = True
-    feeder._last_move_end_time = 5.20  # Restzeit < lead_time
-    feeder._pending_remaining_mm = 36.0   # P7-66b: pending sub-chunks
-    feeder._pending_direction = 1.0
-    feeder._pending_speed = feeder.feed_speed
+    feeder._continuous_feed_direction = 1
+    feeder._last_move_end_time = 5.20
+    feeder.pending_stream.start(36.0, 1.0, feeder.feed_speed, 9.0)
     feeder._current_move = {
         'end_time': 5.20,
         'direction': 1.0,
-        'distance': feeder.flush_callback_chunk_mm,
+        'distance': feeder.interrupt_chunk_mm,
         'speed': feeder.feed_speed,
     }
     feeder._stepcompress_primed = True
 
     appends_before = len(motion_q.append_calls)
     motion_q.trigger_flush(flush_time=5.00, step_gen_time=5.05)
+    assert feeder._continuous_feed is False
 
-    own = [c for c in motion_q.append_calls[appends_before:]
-           if c[0] is feeder.trapq]
-    assert not own, "HALL2-Stop unterlaufen — Streaming submittet trotzdem"
-    assert feeder._continuous_feed is False, (
-        "HALL2 hat _continuous_feed nicht zurückgesetzt")
-    # P7-66b: HALL2 in _on_mcu_flush muss _pending_remaining_mm clearen,
-    # sonst tropfen weitere sub-chunks via _tick_pending_chunk durch.
-    assert feeder._pending_remaining_mm == 0.0, (
-        "HALL2 in _on_mcu_flush hat _pending_remaining_mm nicht "
-        "gecleared — Move-Splitting overshoot Garantie gebrochen")
+    feeder._tick_pending_chunk(eventtime=5.06)
+    assert feeder._pending_remaining_mm == 0.0
+    assert not any(c[0] is feeder.trapq for c in motion_q.append_calls[appends_before:])
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +708,7 @@ def test_pending_sub_chunks_continue_until_hall_full():
     # Hotfix4: Tracker ready mit Velocity, sonst target=0 → abort.
     fake_ext = printer.objects['extruder']
     t = 0.0
-    for _ in range(12):
+    for _ in range(13):
         fake_ext.last_position = t * 50.0  # 50 mm/s
         feeder.velocity_tracker.tick(t)
         t += 0.025
@@ -761,25 +742,8 @@ def test_pending_sub_chunks_continue_until_hall_full():
 # 4.2 — Streaming → HALL2-Full Race (Codex-Finding).
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(
-    reason="C-cont T7+T8: HALL2 abort-on-edge wurde durch dynamische "
-           "Speed-Modulation ersetzt. _on_mcu_flush bricht den Sub-"
-           "Chunk-Stream nicht mehr ab; stattdessen reduziert "
-           "_tick_pending_chunk die Speed auf 0.5 * extruder_velocity "
-           "(Tracker ready) bzw. feed_speed (Tracker not_ready). Hard-"
-           "abort nur noch wenn target_speed <= 0 (HALL1 / OVERFLOW).")
 def test_streaming_then_hall2_aborts_in_flight_via_pending_clear():
-    """Codex 4.2: HALL3 active, ein Chunk in flight, ein Lookahead-
-    Submit (oder sub-chunk-Stream) gequeued. HALL2 schaltet auf True
-    während der nächste flush feuert.
-
-    Erwartung mit P7-66b:
-      - kein weiterer Submit
-      - _continuous_feed=False
-      - _pending_remaining_mm=0 (sub-chunk-Stream abgebrochen)
-      - der bereits in flight befindliche Chunk läuft aus — wird in
-        _last_move_end_time sichtbar bleiben, weil wir ihn nicht
-        zurückrollen können (Trapq schon submitted)."""
+    """A HALL2 stop cancels pending feed but preserves the queued chunk."""
     printer, feeder = make_feeder(values={
         'flush_callback_chunk_mm': 45.0,
         'interrupt_chunk_mm': 9.0,
@@ -788,34 +752,26 @@ def test_streaming_then_hall2_aborts_in_flight_via_pending_clear():
     motion_q = printer.lookup_object('motion_queuing')
     set_sensor_active(feeder, 'hall_empty', True)
 
-    # Erstes flush: HALL3 → submitted ersten 9-mm-Sub-Chunk, queues 36mm.
     feeder.reactor.now = 5.00
     motion_q.trigger_flush(flush_time=5.00, step_gen_time=5.05)
-    assert feeder._pending_remaining_mm == pytest.approx(36.0, abs=0.001)
     end_time_after_first = feeder._last_move_end_time
+    assert end_time_after_first > 5.10
+    assert feeder._current_move['distance'] == pytest.approx(9.0)
+    assert feeder._continuous_feed is True
+    # AUTO submits one bounded chunk. Seed a split-move continuation.
+    feeder.pending_stream.start(36.0, 1.0, feeder.feed_speed, 9.0)
 
-    # HALL2 schaltet auf True (HALL3 gleichzeitig inaktiv, Mellow
-    # LLL Plus hat HALL3/HALL2 mutex-Pattern).
     set_sensor_active(feeder, 'hall_empty', False)
     set_sensor_active(feeder, 'hall_full', True)
-
     appends_before = len(motion_q.append_calls)
+    feeder.reactor.now = 5.06
     motion_q.trigger_flush(flush_time=5.06, step_gen_time=5.10)
-
-    new_appends = [c for c in motion_q.append_calls[appends_before:]
-                   if c[0] is feeder.trapq]
-    assert not new_appends, "HALL2 bricht Streaming nicht ab"
     assert feeder._continuous_feed is False
-    assert feeder._pending_remaining_mm == 0.0, (
-        "P7-66b: HALL2 in _on_mcu_flush muss pending_remaining_mm "
-        "clearen — sonst überschiesst der Sub-Chunk-Stream noch um "
-        "bis zu pending mm")
-    # Der bereits in flight befindliche 9-mm-Sub-Chunk ist nicht
-    # zurückrollbar: _last_move_end_time bleibt = end_time_after_first.
-    assert feeder._last_move_end_time == pytest.approx(
-        end_time_after_first, abs=0.001), (
-        "_last_move_end_time wurde unerwartet verändert — der erste "
-        "Sub-Chunk darf nicht rückgängig gemacht werden")
+
+    feeder._tick_pending_chunk(eventtime=5.11)
+    assert feeder._pending_remaining_mm == 0.0
+    assert not any(c[0] is feeder.trapq for c in motion_q.append_calls[appends_before:])
+    assert feeder._last_move_end_time == pytest.approx(end_time_after_first, abs=0.001)
 
 
 # ---------------------------------------------------------------------------

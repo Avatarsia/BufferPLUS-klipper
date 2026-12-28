@@ -1,52 +1,12 @@
-"""P7-63 — Reset _feed_distance_accumulator on hall_full + halt_motion +
-sustained Zwischen-Zone (Issue #26 root-cause path).
+"""Feed-distance session invariants for AUTO streaming.
 
-Fixes Issue #26: false-positive JAM_SAFETY_DISTANCE in AUTO mode at
-high print flow.
+A debounced HALL2 edge resets the accumulator. The pending-stream tick
+cancels forward chunks. With positive extrusion, the neutral zone and
+HALL3 keep the same session. Halt and JAM reset the accumulator.
 
-Root cause (verified at code level prior to fix):
-- _on_mcu_flush continuously streams chunks while hall_empty is active
-  (P7-61). At high flow rates the buffer arm stays near the hall_empty
-  threshold; hall_full never triggers; the False->True session-start
-  reset (P7-57) does not fire; the accumulator grows past
-  max_feed_distance and trips a false JAM after ~100s
-  (3000mm / 30mm/s).
-
-The fix touches seven surgical sites:
-  1. _on_mcu_flush hall_full-Branch — accumulator now measures
-     "distance since last confirmed buffer-full".
-  2. _halt_motion — covers JAM/RUNOUT/PAUSE/CLEAR_JAM defense-in-depth.
-  3. _on_mcu_flush Zwischen-Zone with grace-timer — once HALL3 has been
-     stably inactive for >= STABLE_DROP_GRACE (0.5s), the AUTO feed
-     session ends and the accumulator resets. This is the actual
-     Issue #26 path: high-flow steady-state never reaches hall_full,
-     but the arm leaves hall_empty for sustained periods between
-     chunks. Short bouncing flicker (<0.5s) does NOT reset.
-  4. _auto_between_since reset paths — hall_empty return / hall_full /
-     halt_motion all clear the grace timer so the next Zwischen-Zone
-     entry arms a fresh window.
-  5. __init__ — _auto_between_since starts as None.
-  6. _tick_safety_timeouts SAFETY_DISTANCE bypass in
-     STATE_AUTO + use_flush_callback_bang_bang — the high-flow streaming
-     geometry does not have a meaningful runaway-feed signal in this
-     mode; SUPPLY_JAM (jam_supply_dwell_time, 1 Hz _jam_tick) is the
-     correct mechanical-jam detector. SAFETY_DISTANCE remains active
-     for LOAD_PHASE_3 / MANUAL_FEED / legacy AUTO (bang-bang off).
-  7. _jam_tick HALL3-Drop-Grace — SUPPLY_JAM is now the sole backstop
-     for AUTO+bang-bang (after stelle 6); without a drop-grace
-     analogous to STABLE_DROP_GRACE in _load_phase3_tick, sub-second
-     HALL3 bouncing (30-500ms false-edges, mechanically normal at
-     high flow) would permanently reset _hall3_start_time before
-     jam_supply_dwell_time elapses, and SUPPLY_JAM would never fire.
-     Stelle 7 adds the same drop-grace pattern.
-
-Backstop summary:
-  - AUTO + use_flush_callback_bang_bang: SUPPLY_JAM (with HALL3-drop
-    grace, stelle 7) is the primary backstop.
-  - LOAD_PHASE_3 / MANUAL_FEED / legacy AUTO (bang-bang=False):
-    SAFETY_DISTANCE remains the runaway-feed backstop.
+SUPPLY_JAM protects flush-driven AUTO. Legacy AUTO, manual feed and
+LOAD phase 3 retain the SAFETY_DISTANCE backstop.
 """
-
 
 import pytest
 
@@ -78,7 +38,7 @@ def make_feeder(values=None):
     set_sensor_active(feeder, 'hall_empty', False)
     fake_ext = printer.objects['extruder']
     t = 0.0
-    for _ in range(12):
+    for _ in range(13):
         fake_ext.last_position = t * 15.0
         feeder.velocity_tracker.tick(t)
         t += 0.025
@@ -89,41 +49,32 @@ def make_feeder(values=None):
 # Test 1: hall_full edge resets accumulator
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed Bang-Bang hall_full reset semantic. "
-           "Streaming continues on hall_full with target_speed = "
-           "0.5 * extruder_velocity (SpeedModulator); accumulator-reset "
-           "via hall_full edge no longer happens in _on_mcu_flush. "
-           "SAFETY_DISTANCE remains bypassed in AUTO+bang-bang (P7-63 "
-           "stelle 6) so accumulator growth is harmless.")
-def test_hall_full_resets_accumulator():
-    """When hall_full transitions to True via _on_mcu_flush, the
-    accumulator must reset to 0. Pre-P7-63 only _continuous_feed was
-    cleared; the accumulator persisted from the prior feed session and
-    could grow past max_feed_distance over multiple hall_empty cycles
-    that each saw a brief hall_full but no full reset."""
-    printer, feeder = make_feeder()
-    motion_q = printer.lookup_object('motion_queuing')
+def trigger_hall_full_edge(printer, feeder):
+    buttons = printer.lookup_object('buttons')
+    active_raw = not feeder._pin_polarity_flip['hall_full']
+    before = feeder._feed_distance_accumulator
+    eventtime = buttons.trigger_pin('fake:hall_full', active_raw)
+    debounce = feeder.hall_debounce_ms / 1000.0
+    feeder.sensors.check_debounce(eventtime + debounce / 2)
+    assert feeder.hall_full is False
+    assert feeder._feed_distance_accumulator == before
+    feeder.sensors.check_debounce(eventtime + debounce)
+    assert feeder.hall_full is True
 
-    # Simulate an active feed session: streaming chunks have already
-    # accumulated distance (this is what _submit_single_trapezoid would
-    # do per chunk).
+
+def test_hall_full_resets_accumulator():
+    """Only a stable HALL2 edge resets the session distance."""
+    printer, feeder = make_feeder()
     feeder._continuous_feed = True
     feeder._continuous_feed_direction = 1
     feeder._continuous_feed_speed = feeder.feed_speed
     feeder._feed_distance_accumulator = 1500.0
-    feeder._auto_between_since = 4.5  # left over from a prior between-zone
 
-    # Buffer arm reaches hall_full position.
-    set_sensor_active(feeder, 'hall_full', True)
-    motion_q.trigger_flush(flush_time=5.0, step_gen_time=5.05)
+    trigger_hall_full_edge(printer, feeder)
 
-    assert feeder._continuous_feed is False, \
-        "_continuous_feed must be cleared on hall_full"
-    assert feeder._feed_distance_accumulator == 0.0, \
-        "accumulator must be reset on hall_full (P7-63)"
-    assert feeder._auto_between_since is None, \
-        "_auto_between_since must be cleared on hall_full (P7-63)"
+    assert feeder._feed_distance_accumulator == 0.0
+    # The flush or pending tick owns the stop.
+    assert feeder._continuous_feed is True
 
 
 # ---------------------------------------------------------------------------
@@ -236,69 +187,32 @@ def test_safety_distance_backstop_matrix(state, bang_bang, expect_jam):
 
 
 # ---------------------------------------------------------------------------
-# Test 5a: Issue #26 reproducer — steady-flow with grace-timer ends session
+# Test 5a: neutral-zone demand keeps the active feed session
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed STABLE_DROP_GRACE Zwischen-Zone branch. "
-           "Continuous-streaming no longer ends an AUTO 'session' via "
-           "grace-timer; _auto_between_since is never armed. The "
-           "Issue #26 false-JAM-Pfad is already bypassed by P7-63 "
-           "stelle 6 (SAFETY_DISTANCE off in AUTO+bang-bang).")
-def test_issue26_steady_flow_with_grace_timer_resets_session():
-    """The actual Issue #26 path: a steady-flow print never asserts
-    hall_full. The accumulator grows on every chunk in the hall_empty
-    branch. Without the grace-timer reset, after ~100s of streaming
-    (3000mm at 30mm/s default) JAM_SAFETY_DISTANCE fires falsely.
-
-    With P7-63 stelle 3 the AUTO session ends as soon as HALL3 has
-    been stably inactive (Zwischen-Zone) for >= STABLE_DROP_GRACE,
-    resetting the accumulator BEFORE it can reach max_feed_distance.
-    """
+def test_issue26_between_zone_keeps_active_demand_without_reset():
     printer, feeder = make_feeder()
     motion_q = printer.lookup_object('motion_queuing')
-
-    # Phase A: hall_empty=True, accumulator grows over several chunks.
     set_sensor_active(feeder, 'hall_empty', True)
-    set_sensor_active(feeder, 'hall_full', False)
-
-    # Open the AUTO feed session via a hall_empty flush.
-    feeder._current_move = None
     motion_q.trigger_flush(flush_time=0.0, step_gen_time=0.05)
     assert feeder._continuous_feed is True
     assert feeder._continuous_feed_direction == 1
-    # Mirror per-chunk accumulation (real path: _submit_single_trapezoid
-    # adds chunk_mm on each submit).
-    feeder._feed_distance_accumulator = 200.0
+    distance = feeder._feed_distance_accumulator
+    assert distance > 0.0
 
-    # Phase B: arm leaves hall_empty into the Zwischen-Zone — steady
-    # flow, no hall_full event ever arrives.
+    # Stay in the neutral zone beyond the former 0.5 s grace period.
     set_sensor_active(feeder, 'hall_empty', False)
-    set_sensor_active(feeder, 'hall_full', False)
-
-    # First Zwischen-Zone flush: grace-timer arms.
-    motion_q.trigger_flush(flush_time=10.0, step_gen_time=10.05)
-    assert feeder._auto_between_since == 10.0
-    assert feeder._continuous_feed is True, \
-        "still feeding while grace not elapsed"
-    assert feeder._feed_distance_accumulator == 200.0, \
-        "accumulator must NOT yet be reset (grace not elapsed)"
-
-    # Second Zwischen-Zone flush still within grace — no reset.
-    motion_q.trigger_flush(flush_time=10.3, step_gen_time=10.35)
-    assert feeder._continuous_feed is True
-    assert feeder._feed_distance_accumulator == 200.0
-
-    # Third flush: now grace has elapsed (>= 0.5s since first arming).
-    motion_q.trigger_flush(flush_time=10.55, step_gen_time=10.6)
-    assert feeder._continuous_feed is False, \
-        "AUTO feed session must end after grace expires (P7-63 stelle 3)"
-    assert feeder._feed_distance_accumulator == 0.0, \
-        "accumulator must be reset after grace expires (Issue #26 path)"
-    assert feeder._auto_between_since is None, \
-        "_auto_between_since must be cleared after grace-driven reset"
-    assert feeder._jam_active is False, \
-        "no false JAM should be triggered in the steady-flow path"
+    for t in (1.0, 2.0):
+        feeder.reactor.now = t
+        appends_before = len(motion_q.append_calls)
+        motion_q.trigger_flush(flush_time=t, step_gen_time=t + 0.05)
+        assert any(c[0] is feeder.trapq for c in motion_q.append_calls[appends_before:])
+        assert feeder._continuous_feed is True
+        assert feeder._feed_distance_accumulator == pytest.approx(
+            distance + feeder._current_move['distance'])
+        distance = feeder._feed_distance_accumulator
+        assert feeder._auto_between_since is None
+        assert feeder._jam_active is False
 
 
 # ---------------------------------------------------------------------------
@@ -366,93 +280,49 @@ def test_issue26_bouncing_does_not_reset_under_grace():
 
 
 # ---------------------------------------------------------------------------
-# Test 6: hall_empty return cancels the grace-timer
+# Test 6: HALL3 demand preserves the accumulated session distance
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed _auto_between_since grace-timer arming. "
-           "_on_mcu_flush no longer enters Zwischen-Zone branch on "
-           "hall_empty=False+hall_full=False — instead it computes "
-           "target_speed = extruder_velocity (Balance) and keeps "
-           "streaming. The grace-timer is dead code in C-cont.")
-def test_grace_timer_resets_on_hall_empty_return():
-    """When the arm enters the Zwischen-Zone and the timer arms, a
-    return to hall_empty BEFORE STABLE_DROP_GRACE expires must clear
-    _auto_between_since without touching the accumulator or
-    _continuous_feed. This is the bouncing-tolerance behaviour."""
+def test_hall_empty_demand_does_not_reset_accumulator():
     printer, feeder = make_feeder()
     motion_q = printer.lookup_object('motion_queuing')
-
-    # Active session.
     feeder._continuous_feed = True
     feeder._continuous_feed_direction = 1
     feeder._continuous_feed_speed = feeder.feed_speed
     feeder._feed_distance_accumulator = 75.0
 
-    # Arm leaves hall_empty -> Zwischen-Zone.
-    set_sensor_active(feeder, 'hall_empty', False)
-    set_sensor_active(feeder, 'hall_full', False)
-    motion_q.trigger_flush(flush_time=2.0, step_gen_time=2.05)
-    assert feeder._auto_between_since == 2.0, \
-        "timer must arm on first Zwischen-Zone flush"
-
-    # Return to hall_empty before grace elapses. The hall_empty branch
-    # may submit a new chunk (P7-61 streaming) — the accumulator may
-    # therefore grow by exactly one chunk_mm, but it must NOT be reset
-    # to 0 (no grace-driven reset). The key invariant under test is
-    # _auto_between_since is cleared.
-    accumulator_before = feeder._feed_distance_accumulator
     set_sensor_active(feeder, 'hall_empty', True)
-    feeder._current_move = None  # so the hall_empty branch is happy
+    feeder.reactor.now = 2.2
     motion_q.trigger_flush(flush_time=2.2, step_gen_time=2.25)
 
-    assert feeder._auto_between_since is None, \
-        "_auto_between_since must reset on hall_empty return"
-    assert feeder._feed_distance_accumulator >= accumulator_before, \
-        "accumulator must NOT be reset to 0 on hall_empty return"
-    assert feeder._continuous_feed is True, \
-        "_continuous_feed must remain True on hall_empty return"
+    assert feeder._feed_distance_accumulator == pytest.approx(
+        75.0 + feeder._current_move['distance'])
+    assert feeder._continuous_feed is True
+    assert feeder._auto_between_since is None
 
 
 # ---------------------------------------------------------------------------
-# Test 7: hall_full cancels the grace-timer (combined hall_full reset)
+# Test 7: physical HALL2 edge plus demand tick resets and aborts
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(
-    reason="C-cont T7 removed both _auto_between_since arming AND "
-           "hall_full -> _continuous_feed=False/accumulator-reset "
-           "semantic. Continuous-streaming holds these fields steady "
-           "and modulates only target_speed.")
-def test_grace_timer_resets_on_hall_full():
-    """When the arm enters the Zwischen-Zone and the timer arms, then
-    transitions directly to hall_full, the hall_full-branch must clear
-    _auto_between_since AND _continuous_feed AND the accumulator
-    (combined P7-63 stelle 1 + stelle 3 reset)."""
+def test_hall_full_edge_resets_accumulator_and_aborts_pending_stream():
     printer, feeder = make_feeder()
     motion_q = printer.lookup_object('motion_queuing')
-
-    # Active session.
     feeder._continuous_feed = True
     feeder._continuous_feed_direction = 1
     feeder._continuous_feed_speed = feeder.feed_speed
     feeder._feed_distance_accumulator = 88.0
+    feeder.pending_stream.start(18.0, 1.0, feeder.feed_speed, 9.0)
 
-    # Arm into Zwischen-Zone first — arms grace timer.
-    set_sensor_active(feeder, 'hall_empty', False)
-    set_sensor_active(feeder, 'hall_full', False)
-    motion_q.trigger_flush(flush_time=3.0, step_gen_time=3.05)
-    assert feeder._auto_between_since == 3.0
+    trigger_hall_full_edge(printer, feeder)
+    assert feeder._feed_distance_accumulator == 0.0
+    assert feeder._pending_remaining_mm == 18.0
 
-    # Now into hall_full directly.
-    set_sensor_active(feeder, 'hall_full', True)
-    motion_q.trigger_flush(flush_time=3.1, step_gen_time=3.15)
-
-    assert feeder._auto_between_since is None, \
-        "_auto_between_since must be cleared on hall_full"
-    assert feeder._continuous_feed is False, \
-        "_continuous_feed must be cleared on hall_full"
-    assert feeder._feed_distance_accumulator == 0.0, \
-        "accumulator must be reset on hall_full"
+    appends_before = len(motion_q.append_calls)
+    feeder._tick_pending_chunk(eventtime=3.1)
+    assert feeder._continuous_feed is False
+    assert feeder._pending_remaining_mm == 0.0
+    assert not any(c[0] is feeder.trapq for c in motion_q.append_calls[appends_before:])
 
 
 # ---------------------------------------------------------------------------

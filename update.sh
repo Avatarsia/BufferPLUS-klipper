@@ -1,30 +1,21 @@
 #!/bin/bash
-# update.sh — non-interactive Dev-Update.
+# Nicht-interaktives Update auf origin/main. Beim Wechsel von einer
+# alten Skriptversion einmal im Repo: git pull --ff-only && ./update.sh
+# Eigene lll.cfg behalten, nur bekannte alte Vorlagen und Standard-Makros migrieren.
 #
-# Macht stumpf:
-#   1. git pull --ff-only auf dem aktuellen Branch
-#   2. Extension-Symlink setzen (idempotent)
-#   3. lll.cfg aus dem Repo überkopieren (mit kurzem Rolling-Backup)
-#   4. Klipper neu starten
-#
-# Pfade per Umgebungsvariable überschreibbar (Defaults wie install.sh):
+# Pfade per Umgebungsvariable ueberschreibbar (Defaults wie install.sh):
 #   KLIPPER_DIR       (default: ~/klipper)
 #   PRINTER_CFG_DIR   (default: ~/printer_data/config)
+#   MOONRAKER_CONF    (default: ${PRINTER_CFG_DIR}/moonraker.conf)
 #   KLIPPER_SERVICE   (default: klipper)
 #   MOONRAKER_URL     (default: http://127.0.0.1:7125)
 #   ROLLOVER_KLIPPY_LOG (default: 1)
-#
-# Verwendung:
-#   ./update.sh
-#
-# Hinweis: lll.cfg-Edits gehen verloren — vorher in den Repo committen,
-# wenn sie behalten werden sollen. Für interaktive Diff-Behandlung gibt's
-# install.sh.
 
 set -eu
 
 KLIPPER_DIR="${KLIPPER_DIR:-${HOME}/klipper}"
 PRINTER_CFG_DIR="${PRINTER_CFG_DIR:-${HOME}/printer_data/config}"
+MOONRAKER_CONF="${MOONRAKER_CONF:-${PRINTER_CFG_DIR}/moonraker.conf}"
 KLIPPER_SERVICE="${KLIPPER_SERVICE:-klipper}"
 MOONRAKER_URL="${MOONRAKER_URL:-http://127.0.0.1:7125}"
 ROLLOVER_KLIPPY_LOG="${ROLLOVER_KLIPPY_LOG:-1}"
@@ -37,6 +28,63 @@ EXT_TARGET_DIR="${KLIPPER_DIR}/klippy/extras"
 ENABLE_SPARSE_CHECKOUT="${ENABLE_SPARSE_CHECKOUT:-0}"
 CFG_SOURCE="${REPO_DIR}/lll.cfg"
 CFG_TARGET="${PRINTER_CFG_DIR}/lll.cfg"
+
+fail() {
+    echo "[update] FEHLER: $*" >&2
+    exit 1
+}
+
+require_clean_checkout() {
+    local changes
+    changes="$(git status --porcelain --untracked-files=normal)"
+    [ -z "${changes}" ] || fail "Lokale Aenderungen im Repo, Update abgebrochen."
+}
+
+# Bash liest die ganze Funktion vor dem Checkout. Wenn Git update.sh
+# ersetzt, darf kein Teil des alten Installationscodes mehr laufen.
+update_checkout() {
+    local branch target refspec script_before
+    branch="$(git symbolic-ref --quiet --short HEAD)" || fail "Detached HEAD."
+    case "${branch}" in
+        main|refactor/cleanup-all-phases|refactor/reduce-codebase-50pct|fix/auto-chunk-throughput|fix/pr60-watchdog) ;;
+        *) fail "Unbekannter Branch: ${branch}" ;;
+    esac
+    require_clean_checkout
+    script_before="$(git rev-parse HEAD:update.sh)"
+    target=refs/remotes/origin/main
+    # Explizit auch bei --single-branch holen, ohne erzwungenes Update.
+    git fetch --no-tags --refmap= origin "refs/heads/main:${target}"
+    git merge-base --is-ancestor HEAD "${target}" ||
+        fail "${branch} enthaelt Commits ausserhalb von origin/main."
+    if git show-ref --verify --quiet refs/heads/main; then
+        git merge-base --is-ancestor refs/heads/main "${target}" ||
+            fail "Lokaler main enthaelt Commits ausserhalb von origin/main."
+        if [ "${branch}" != main ]; then
+            git checkout --no-overwrite-ignore main
+        fi
+        git merge --ff-only --no-overwrite-ignore "${target}"
+    else
+        git checkout --no-overwrite-ignore --no-track -b main "${target}"
+    fi
+    require_clean_checkout
+
+    # Standard-Single-Branch-Clones sollen auch nach dem Ende der alten
+    # Remote-Branches mit normalem git fetch/pull funktionieren.
+    refspec="$(git config --get-all remote.origin.fetch || true)"
+    if [ "${branch}" != main ] &&
+       [ "${refspec#+}" = "refs/heads/${branch}:refs/remotes/origin/${branch}" ]; then
+        git remote set-branches origin main
+    elif ! grep -Fxq -e '+refs/heads/*:refs/remotes/origin/*' -e 'refs/heads/*:refs/remotes/origin/*' \
+                    -e "+refs/heads/main:${target}" -e "refs/heads/main:${target}" <<<"${refspec}"; then
+        git remote set-branches --add origin main
+    fi
+    if [ "$(git rev-parse --symbolic-full-name '@{upstream}' 2>/dev/null || true)" != "${target}" ]; then
+        git branch --set-upstream-to=origin/main main
+    fi
+    if [ "${script_before}" != "$(git rev-parse HEAD:update.sh)" ]; then
+        exec bash "${REPO_DIR}/update.sh" "$@"
+    fi
+}
 
 collect_ext_sub_modules() {
     local sub_path sub_name
@@ -104,17 +152,17 @@ SUDO=""
 [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
 cd "${REPO_DIR}"
+update_checkout "$@"
 
 # ---------- 0) Optional: Drucker-Modus ohne tests/ ----------
-# Repo-Mutationen wie sparse-checkout sind opt-in. Default: update.sh
-# veraendert den Git-Checkout des Users NICHT. Aktivierung explizit via:
+# Sparse-Checkout ist opt-in. Aktivierung explizit via:
 #   ENABLE_SPARSE_CHECKOUT=1 ./update.sh
 if [ "${ENABLE_SPARSE_CHECKOUT}" = "1" ]; then
-    SPARSE_FILE=".git/info/sparse-checkout"
+    SPARSE_FILE="$(git rev-parse --git-path info/sparse-checkout)"
     if [ "$(git config --get core.sparseCheckout 2>/dev/null || true)" != "true" ]; then
         echo "[update] Aktiviere sparse-checkout (opt-in, ohne tests/)"
         git config core.sparseCheckout true
-        mkdir -p .git/info
+        mkdir -p "$(dirname "${SPARSE_FILE}")"
         cat > "${SPARSE_FILE}" <<'EOF'
 /*
 !/tests/
@@ -125,19 +173,19 @@ else
     echo "[update] Sparse-checkout bleibt unveraendert (opt-in via ENABLE_SPARSE_CHECKOUT=1)"
 fi
 
-# ---------- 1) git pull ----------
-BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-echo "[update] git fetch + pull --ff-only auf ${BRANCH}"
-git fetch --quiet origin
-git pull --ff-only origin "${BRANCH}"
+# ---------- 1) Konfiguration nach erfolgreichem Git-Update ----------
+[ -f "${EXT_SOURCE}" ] || fail "${EXT_SOURCE} nicht gefunden"
+collect_ext_sub_modules
+for sub in buffer_feeder.py "${EXT_SUB_MODULES[@]}"; do
+    dst="${EXT_TARGET_DIR}/${sub}"
+    if [ -e "${dst}" ] || [ -L "${dst}" ]; then
+        [ -L "${dst}" ] && [ "${dst}" -ef "${EXT_DIR}/${sub}" ] ||
+            fail "Fremde Datei oder Verknuepfung: ${dst}"
+    fi
+done
+python3 tools/migrate_update_config.py "${CFG_SOURCE}" "${CFG_TARGET}" "${MOONRAKER_CONF}"
 
 # ---------- 2) Extension-Symlinks ----------
-# Sub-Modul-Liste NACH dem git pull einsammeln (Review 2026-07-09):
-# ein per Pull neu hinzugekommenes Sidecar-Modul bekaeme sonst keinen
-# Symlink -> ImportError beim Klipper-Restart, Drucker offline bis zum
-# zweiten update.sh-Lauf.
-collect_ext_sub_modules
-
 echo "[update] Extension-Symlink: ${EXT_TARGET} -> ${EXT_SOURCE}"
 ln -sfn "${EXT_SOURCE}" "${EXT_TARGET}"
 for sub in "${EXT_SUB_MODULES[@]}"; do
@@ -160,25 +208,9 @@ for old_link in "${EXT_TARGET_DIR}"/*; do
     fi
 done
 
-# ---------- 3) lll.cfg kopieren (mit Rolling-Backup) ----------
-mkdir -p "${PRINTER_CFG_DIR}"
-if [ -e "${CFG_TARGET}" ] || [ -L "${CFG_TARGET}" ]; then
-    CFG_BACKUP="${CFG_TARGET}.dev.bak.$(date +%Y%m%d-%H%M%S)"
-    cp -a "${CFG_TARGET}" "${CFG_BACKUP}"
-fi
-# falls noch alter Symlink: erst entfernen, sonst schreibt cp die Repo-Datei
-[ -L "${CFG_TARGET}" ] && rm "${CFG_TARGET}"
-cp "${CFG_SOURCE}" "${CFG_TARGET}"
-if [ -n "${CFG_BACKUP:-}" ]; then
-    echo "[update] lll.cfg überschrieben: ${CFG_TARGET} (Backup: ${CFG_BACKUP})"
-else
-    echo "[update] lll.cfg überschrieben: ${CFG_TARGET}"
-fi
-
-# ---------- 4) Klipper-Restart ----------
+# ---------- 3) Log-Rollover und Klipper-Restart ----------
 moonraker_rollover_klippy_log
 
-# ---------- 5) Klipper-Restart ----------
 echo "[update] Klipper-Service neustarten (${KLIPPER_SERVICE})"
 ${SUDO} systemctl restart "${KLIPPER_SERVICE}"
 

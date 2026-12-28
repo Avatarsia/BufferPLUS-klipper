@@ -47,7 +47,7 @@ def test_buffer_unload_filament_smoke():
     assert scripts[4][1] == "\n".join([
         "M118 UNLOAD Cooling-Move: heize runter auf 170 C",
         "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=170",
-        "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=180",
+        "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170 MAXIMUM=180",
     ])
     # Post-cool: tip_final_retract default = 50 (P7-64), sync_dist=250
     # (Test-override), M400.
@@ -157,9 +157,10 @@ def test_buffer_unload_filament_skips_cooling_when_disabled():
     assert scripts[6][1] == "RESTORE_GCODE_STATE NAME=buffer_feeder_op_mellow MOVE=0"
 
 
-def test_buffer_unload_filament_uses_custom_cool_temp():
-    """P7-64: COOL_TEMP und COOL_TEMP_MAX werden vom Cooling-Move-Script
-    uebernommen."""
+@pytest.mark.parametrize("minimum,target,maximum", [
+    (100, 120, 130), (170, 170, 180), (185.5, 185.5, 195.5),
+])
+def test_buffer_unload_filament_uses_custom_cool_temp(minimum, target, maximum):
     fake_printer = FakePrinter()
     fake_config = FakeConfig(
         printer=fake_printer,
@@ -170,6 +171,7 @@ def test_buffer_unload_filament_uses_custom_cool_temp():
     gcode = fake_printer.lookup_object("gcode")
     fake_printer.lookup_object("extruder").heater.temperature = 220.0
 
+    fake_printer.lookup_object("extruder").heater.min_extrude_temp = minimum
     feeder.cmd_BUFFER_UNLOAD_FILAMENT(FakeGCmd({
         "COOL_TEMP": 120,
         "COOL_TEMP_MAX": 130,
@@ -177,9 +179,19 @@ def test_buffer_unload_filament_uses_custom_cool_temp():
 
     scripts = gcode.scripts
     cooling_script = scripts[4][1]
-    assert "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=120" in cooling_script
-    assert "MAXIMUM=130" in cooling_script
-    assert "heize runter auf 120 C" in cooling_script
+    assert f"SET_HEATER_TEMPERATURE HEATER=extruder TARGET={target}\n" in cooling_script
+    assert f"MINIMUM={minimum} MAXIMUM={maximum}" in cooling_script
+    assert f"heize runter auf {target} C" in cooling_script
+
+
+@pytest.mark.parametrize("param", ["COOL_TEMP", "COOL_TEMP_MAX"])
+def test_unload_rejects_nonfinite_cooling_before_heating(feeder_factory, param):
+    printer, feeder = feeder_factory(state="IDLE", fire_connect=True)
+    gcode = printer.lookup_object("gcode")
+    before = list(gcode.scripts)
+    with pytest.raises(RuntimeError, match="finite"):
+        feeder.cmd_BUFFER_UNLOAD_FILAMENT(FakeGCmd({param: float("nan")}))
+    assert gcode.scripts == before
 
 
 def test_buffer_unload_filament_uses_custom_extruder_name():
@@ -199,6 +211,7 @@ def test_buffer_unload_filament_uses_custom_extruder_name():
     other = type(fake_printer.lookup_object("extruder"))()
     other.get_name = lambda: "extruder1"
     other.heater.temperature = 220.0
+    other.heater.min_extrude_temp = 195.
     fake_printer.objects["extruder1"] = other
     fake_printer.lookup_object("toolhead").extruder = other
 
@@ -210,7 +223,8 @@ def test_buffer_unload_filament_uses_custom_extruder_name():
     # Cooling-Move TEMPERATURE_WAIT verwendet den custom extruder name,
     # NICHT mehr hardcoded "extruder".
     cooling_script = scripts[4][1]
-    assert "TEMPERATURE_WAIT SENSOR=extruder1 MAXIMUM=180" in cooling_script
+    assert "SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=195" in cooling_script
+    assert "TEMPERATURE_WAIT SENSOR=extruder1 MINIMUM=195 MAXIMUM=205" in cooling_script
     assert "SENSOR=extruder " not in cooling_script
     assert "SENSOR=extruder\n" not in cooling_script
 
@@ -241,7 +255,7 @@ def test_buffer_unload_filament_skips_pre_cool_when_tip_cycles_zero():
     assert scripts[3][1] == "\n".join([
         "M118 UNLOAD Cooling-Move: heize runter auf 170 C",
         "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=170",
-        "TEMPERATURE_WAIT SENSOR=extruder MAXIMUM=180",
+        "TEMPERATURE_WAIT SENSOR=extruder MINIMUM=170 MAXIMUM=180",
     ])
     # Post-cool unveraendert.
     assert scripts[4][1] == "\n".join([

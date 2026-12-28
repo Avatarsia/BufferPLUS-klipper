@@ -39,7 +39,8 @@ def test_python_load_filament_rejects_inactive_extruder_before_any_command():
 
 def test_python_load_filament_conditional_heat_and_3_phase_sequence():
     printer, feeder = _setup_load_feeder(temp=100., hall_full=False, hall_overflow=False)
-    feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd({'AUTO_HEAT_TARGET': 240., 'TEMP_WINDOW': 8.}))
+    feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd({'AUTO_HEAT_TARGET': 240., 'TEMP_WINDOW': 8.,
+                                              'ALLOW_DISTANCE': 1}))
     scripts = [script for _, script in printer.lookup_object('gcode').scripts]
     assert any('SET_HEATER_TEMPERATURE HEATER=extruder TARGET=240' in s for s in scripts)
     assert any('TEMPERATURE_WAIT SENSOR=extruder MINIMUM=232' in s for s in scripts)
@@ -68,7 +69,7 @@ def test_python_load_filament_restores_gcode_state_on_mid_flow_failure(monkeypat
 
     monkeypatch.setattr(gcode, 'run_script_from_command', run)
     with pytest.raises(RuntimeError) as caught:
-        feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd())
+        feeder.cmd_BUFFER_LOAD_FILAMENT(FakeGCmd({'ALLOW_DISTANCE': 1}))
     assert caught.value is boom
     assert 'SAVE_GCODE_STATE NAME=buffer_feeder_op_mellow' in seen
     assert 'RESTORE_GCODE_STATE NAME=buffer_feeder_op_mellow MOVE=0' in seen
@@ -84,6 +85,22 @@ def _setup_baseline_feeder(homed_axes='xyz'):
         state='IDLE', fire_connect=True)
     printer.lookup_object('toolhead').get_status = lambda et: {'homed_axes': homed_axes}
     return printer, feeder
+
+
+@pytest.mark.parametrize('state', ['printing', 'paused'])
+def test_baseline_refuses_live_job_before_any_command(state):
+    printer, feeder = build_feeder(state='AUTO', print_state=state)
+    with pytest.raises(RuntimeError, match='finish or cancel'):
+        feeder.cmd_BUFFER_BASELINE_RUN(FakeGCmd())
+    assert not printer.lookup_object('gcode').scripts
+
+
+def test_generated_baseline_suite_runs_from_virtual_sd():
+    printer, feeder = _setup_baseline_feeder()
+    printer.objects['print_stats'].state = 'printing'
+    printer.objects['virtual_sdcard'] = type('SD', (), {'is_cmd_from_sd': lambda self: True})()
+    feeder.cmd_BUFFER_BASELINE_RUN(FakeGCmd({'DURATION': 1.}))
+    assert any('MEASURE_END' in cmd for _, cmd in printer.lookup_object('gcode').scripts)
 
 
 def test_python_baseline_run_executes_and_restores_settings():
@@ -139,6 +156,70 @@ def test_python_baseline_run_restores_all_flags_on_mid_run_failure(monkeypatch):
         'BUFFER_BENCH_MODE BUFFER=mellow ENABLE=0',
         'RESTORE_GCODE_STATE NAME=buffer_baseline_run',
     ]
+
+
+@pytest.mark.parametrize('failure', [None, 'BUFFER_PREP_BASELINE', 'G1 E'])
+def test_baseline_restores_runout_and_diameter(monkeypatch, failure):
+    printer, feeder = _setup_baseline_feeder()
+    feeder._print_running = True
+    original = feeder.filament_diameter
+    area = feeder.velocity_tracker._cross_section
+    gcode = printer.lookup_object('gcode')
+
+    def dispatch(script):
+        if script.startswith('BUFFER_SET '):
+            feeder.cmd_BUFFER_SET(FakeGCmd(dict(pair.split('=', 1)
+                                              for pair in script.split()[1:])))
+        elif script.startswith('DISABLE_RUNOUT_SENSOR'):
+            feeder.cmd_DISABLE_RUNOUT_SENSOR(FakeGCmd())
+        elif script.startswith(('BUFFER_PREP_BASELINE', 'G1 E')):
+            assert not feeder._print_running
+            assert feeder.filament_diameter == 2.85
+            if failure and script.startswith(failure):
+                raise RuntimeError('bench interrupted')
+
+    monkeypatch.setattr(gcode, 'run_script_from_command', dispatch)
+    cmd = FakeGCmd({'FILAMENT_DIAMETER': 2.85, 'DEFAULT_FILAMENT_DIAMETER': 2.})
+    if failure:
+        with pytest.raises(RuntimeError, match='bench interrupted'):
+            feeder.cmd_BUFFER_BASELINE_RUN(cmd)
+    else:
+        feeder.cmd_BUFFER_BASELINE_RUN(cmd)
+    assert feeder._print_running
+    assert feeder.jam_action == 'PAUSE'
+    assert feeder.filament_diameter == original
+    assert feeder.velocity_tracker._cross_section == area
+
+
+@pytest.mark.parametrize('state', ['AUTO', 'JAM', 'OVERFLOW'])
+def test_failed_baseline_stops_auto_and_preserves_lockout(monkeypatch, state):
+    printer, feeder = _setup_baseline_feeder()
+
+    def dispatch(script):
+        if script.startswith('BUFFER_AUTO_ON_IF_READY'):
+            feeder._engage_auto()
+        elif script.startswith('G1 E'):
+            assert feeder._state == 'AUTO'
+            feeder._state = state
+            feeder._jam_active = state == 'JAM'
+            raise RuntimeError('interrupted')
+
+    monkeypatch.setattr(printer.lookup_object('gcode'), 'run_script_from_command', dispatch)
+    with pytest.raises(RuntimeError, match='interrupted'):
+        feeder.cmd_BUFFER_BASELINE_RUN(FakeGCmd())
+    assert feeder._state == ('IDLE' if state == 'AUTO' else state)
+    assert feeder._jam_active == (state == 'JAM')
+    assert feeder._auto_off_by_user
+
+
+def test_baseline_default_diameter_only_affects_calculation():
+    printer, feeder = _setup_baseline_feeder()
+    feeder.cmd_BUFFER_BASELINE_RUN(FakeGCmd({
+        'DEFAULT_FILAMENT_DIAMETER': 2., 'DURATION': 1., 'FLOW': 3.14159265,
+    }))
+    scripts = [script for _, script in printer.lookup_object('gcode').scripts]
+    assert 'G1 E1 F60' in scripts
+    assert not any('FILAMENT_DIAMETER=' in script for script in scripts)
 
 
 def test_python_baseline_run_rejects_mismatched_extruder_before_gcode():
@@ -225,10 +306,11 @@ def test_minimal_lll_cfg_effective_config_and_wrapper_macros():
         'flush_callback_chunk_mm': 45.0,
         'min_feed_floor': 10.0,
         'buffer_debug_metrics': True,
+        'buffer_sensor_messages': False,
     }
     actual_override_keys = set(section) - hardware_keys
     assert actual_override_keys == set(expected_overrides)
-    assert len(actual_override_keys) == 14
+    assert len(actual_override_keys) == 15
 
     parsed = BufferConfigValues.from_config(FakeConfig(values=section))
     for key, expected in expected_overrides.items():
@@ -267,9 +349,12 @@ def test_minimal_lll_cfg_effective_config_and_wrapper_macros():
         rendered = env.from_string(cfg[sec]['gcode']).render(
             printer=printer_ctx, params={'BUFFER': 'second'}, rawparams='EXTRA=1')
         assert 'BUFFER=second' in rendered
+        if name == 'LOAD_FILAMENT':
+            assert 'ALLOW_DISTANCE=1' in rendered
         assert 'BUFFER=mellow' not in rendered
     baseline_rendered = env.from_string(cfg['gcode_macro BUFFER_BASELINE_RUN']['gcode']).render(
         printer=printer_ctx, params={'BUFFER': 'second'}, rawparams='FLOW=25')
     assert baseline_rendered.strip().startswith('BUFFER_RUN_BASELINE BUFFER=second ')
     assert 'Z=185' in baseline_rendered
+    assert ' DEFAULT_FILAMENT_DIAMETER=1.75' in baseline_rendered
     assert baseline_rendered.strip().endswith('FLOW=25')

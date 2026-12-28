@@ -29,14 +29,13 @@ class ExtruderVelocityTracker:
 
 
     def __init__(self, owner, printer, *, extruder_name='extruder',
-                 sample_interval=0.025, window_size=0.3, filament_diameter=1.75):
+                 sample_interval=0.020, window_size=0.3, filament_diameter=1.75):
         self.owner, self.printer = owner, printer
         self.extruder_name = extruder_name
         self.sample_interval = sample_interval
         self.window_size = window_size
         self._cross_section = math.pi * (filament_diameter / 2.0) ** 2
-        self._max_samples = max(2, int(round(window_size / sample_interval)))
-        self._samples = collections.deque(maxlen=self._max_samples)
+        self._samples = collections.deque()
         self._extruder = self._mcu = None
         self._last_sample_time = self._forward_position = None
         self._extruded_distance = 0.0
@@ -76,7 +75,14 @@ class ExtruderVelocityTracker:
             position = self._read_position(ext, eventtime)
         except (AttributeError, TypeError):
             return
+        if (self._last_sample_time is not None
+                and eventtime - self._last_sample_time > self.window_size + 1e-6):
+            self._samples.clear()
         self._samples.append((eventtime, position))
+        cutoff = eventtime - self.window_size
+        # Keep the sample preceding the cutoff for linear interpolation.
+        while len(self._samples) > 1 and self._samples[1][0] <= cutoff:
+            self._samples.popleft()
         if self._forward_position is None or position > self._forward_position:
             if self._forward_position is not None:
                 self._extruded_distance += position - self._forward_position
@@ -89,6 +95,11 @@ class ExtruderVelocityTracker:
         if len(self._samples) < 2:
             return 0.0
         (t0, p0), (t1, p1) = self._samples[0], self._samples[-1]
+        cutoff = t1 - self.window_size
+        if t0 < cutoff:
+            t_next, p_next = self._samples[1]
+            p0 += (p_next - p0) * (cutoff - t0) / (t_next - t0)
+            t0 = cutoff
         dt = t1 - t0
         return 0.0 if dt < 1e-6 else max(0.0, (p1 - p0) / dt)
     def get_volumetric_flow(self):
@@ -96,7 +107,8 @@ class ExtruderVelocityTracker:
     def set_filament_diameter(self, filament_diameter):
         self._cross_section = math.pi * (filament_diameter / 2.0) ** 2
     def is_ready(self):
-        return len(self._samples) == self._max_samples
+        return (len(self._samples) >= 2
+                and self._samples[-1][0] - self._samples[0][0] >= self.window_size - 1e-6)
     def reset(self):
         self._samples.clear()
         self._last_sample_time = self._forward_position = None
@@ -1135,6 +1147,9 @@ class MotionMixin:
 
     def _halt_motion(self, preserve_load=False):
         """Stop new submissions and retain the current move while its steps drain."""
+        cancel_gestures = getattr(getattr(self, 'sensors', None), 'cancel_pending_gestures', None)
+        if cancel_gestures is not None:
+            cancel_gestures()
         refill = getattr(self, 'auto_refill', None)
         if refill is not None:
             refill.request_stop(require_hall3_edge=self._global_disable_in_progress)
